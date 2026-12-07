@@ -1,0 +1,17 @@
+name: add-board
+why: Stickers need somewhere to live.
+fix: []
+change:
+  Board@0:                      # @0 = does not exist yet
+    - add_object: {}
+    - add_field: { name: name, type: string }
+    - add_operation:
+        name: create
+        input: { name: string }
+        output: Board
+        note: "creates a board; the name is trimmed and must not be empty"
+    - add_operation:
+        name: get
+        input: { id: id }
+        output: Board
+        note: "returns the board; fails if it does not exist"

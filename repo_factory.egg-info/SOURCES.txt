@@ -1,0 +1,16 @@
+pyproject.toml
+factory/__init__.py
+factory/__main__.py
+factory/changes.py
+factory/cli.py
+factory/generate.py
+factory/model.py
+factory/project.py
+factory/scaffold.py
+factory/validate.py
+repo_factory.egg-info/PKG-INFO
+repo_factory.egg-info/SOURCES.txt
+repo_factory.egg-info/dependency_links.txt
+repo_factory.egg-info/entry_points.txt
+repo_factory.egg-info/requires.txt
+repo_factory.egg-info/top_level.txt

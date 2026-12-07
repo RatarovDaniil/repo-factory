@@ -1,0 +1,11 @@
+name: sticker-due-date
+why: Teams want to see overdue stickers.
+fix:
+  - Board@1
+change:
+  Sticker@1:
+    - add_field: { name: due_date, type: optional(date) }
+    - change_operation:
+        name: create
+        add_input: { due_date: optional(date) }
+        note: "stores due_date when given"

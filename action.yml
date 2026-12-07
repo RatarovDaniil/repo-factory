@@ -1,0 +1,29 @@
+name: factory validate
+description: Run every repo-factory check on an object-driven repository.
+inputs:
+  project-dir:
+    description: Folder that holds factory.toml.
+    default: "."
+  confine:
+    description: Check that the diff stays inside the operations the new change files declare.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install factory
+      shell: bash
+      run: python -m pip install --quiet "$GITHUB_ACTION_PATH"
+    - name: factory validate
+      shell: bash
+      working-directory: ${{ inputs.project-dir }}
+      env:
+        BASE_REF: ${{ github.base_ref }}
+        CONFINE: ${{ inputs.confine }}
+      run: |
+        args=()
+        if [ "$CONFINE" != "true" ]; then args+=(--no-confine); fi
+        if [ -n "$BASE_REF" ]; then args+=(--base "origin/$BASE_REF"); fi
+        factory validate "${args[@]}"

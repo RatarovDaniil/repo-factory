@@ -1,0 +1,20 @@
+name: add-sticker
+why: The thing people actually put on boards.
+fix:
+  - Board@1
+change:
+  Sticker@0:
+    - add_object: {}
+    - add_uses: Board
+    - add_field: { name: title, type: string }
+    - add_field: { name: board_id, type: ref(Board) }
+    - add_operation:
+        name: create
+        input: { title: string, board_id: ref(Board) }
+        output: Sticker
+        note: "creates a sticker on an existing board"
+    - add_operation:
+        name: move
+        input: { id: id, board_id: ref(Board) }
+        output: Sticker
+        note: "moves the sticker to another existing board; same board is a no-op"

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "repo-factory"
+version = "0.1.0"
+description = "Object-driven repositories: structured layout, change files, validation"
+requires-python = ">=3.11"
+dependencies = ["pyyaml>=6", "pytest>=8"]
+
+[project.scripts]
+factory = "factory.cli:main"
+
+[tool.setuptools]
+packages = ["factory"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
