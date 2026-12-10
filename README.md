@@ -1,78 +1,56 @@
 # repo-factory
 
-A way to structure repositories so that most code can be written by agents and
-still be reviewed by humans. Every project built with it has the same layout,
-and every pull request is a small, readable file that says which objects change
-and how.
-
-## The idea in one example
-
-All code lives in objects. An object has fields and operations:
-
-```
-objects/sticker/
-  object.yaml          # the shape: fields and operations   (written by the factory)
-  generated/           # data class and database access      (written by the factory)
-  operations/move.py   # one file per operation              (written by you or an agent)
-  tests/move_test.py   # one test file per operation         (written by you or an agent)
-```
-
-A pull request starts with one change file:
-
-```yaml
-# changes/0003-sticker-due-date.yaml
-name: sticker-due-date
-why: Teams want to see overdue stickers.
-fix:
-  - Board@1                 # relied on; must still be at version 1 when this merges
-change:
-  Sticker@1:                # becomes Sticker@2
-    - add_field: { name: due_date, type: optional(date) }
-    - change_operation:
-        name: create
-        add_input: { due_date: optional(date) }
-        note: "stores due_date when given"
-```
-
-From that file the factory writes the new `object.yaml`, the generated code and
-the migration. The author then edits `operations/create.py` and its tests.
-Validation rejects the pull request if anything else was touched, so a reviewer
-who reads the change file knows the limits of the whole diff.
-
-## Commands
-
-| Command | What it does |
-|---|---|
-| `factory new-repo my-project` | Creates a new project with the layout, CI workflow, README and agent instructions. |
-| `factory new-change sticker-due-date` | Creates a branch and a change file template with the current object versions. |
-| `factory apply` | Writes `object.yaml`, generated code and migrations from `changes/`; creates stubs for new operations. |
-| `factory validate` | Runs every check. CI runs exactly this. |
-
-## What `factory validate` checks
-
-| Check | Fails when |
-|---|---|
-| `changes` | A change file is malformed, uses an unknown operation, or names a version that is no longer current. |
-| `derived` | A factory-written file differs from what the change files produce. |
-| `structure` | Code lives outside an object, an operation has no file or no tests, or its parameters differ from `object.yaml`. |
-| `imports` | An object imports another object it does not list under `uses`, or reaches past its public interface. |
-| `confined` | The diff touches a hand-written file that no new change file declares, or edits a merged change file. |
-| `tests` | Any test fails. |
+Repo Factory tracks code objects and relationships in Git. Each item has its own
+iteration. A proposal declares its purpose, the items it changes, and any item
+iterations it explicitly depends on. Validation compares the declared change
+with the actual files and generated results.
 
 ## Install
 
+```sh
+python -m pip install git+https://github.com/RatarovDaniil/repo-factory.git@main
 ```
-pip install git+ssh://git@github.com/RatarovDaniil/repo-factory.git@v0.1.0
+
+Create a project with `factory new-repo my-project`, or run `factory upgrade` in
+a clean legacy project. Commit the initial or upgraded project to its accepted
+branch before starting a proposal. Legacy migration paths and their order are
+preserved by the upgrade.
+
+## Prepare a proposal
+
+```sh
+factory new-change add-sticker
 ```
 
-## More
+Fill in the purpose and the object or relationship edits in
+`.factory/proposal.yaml`. Each edit has an intent and a starting iteration, or a
+null iteration for a new item. Add only the iteration requirements the proposal
+relies on to `requires`.
 
-- [docs/rules.md](docs/rules.md): the full reference for change files, types and migrations.
-- [examples/sticker-board](examples/sticker-board): a small complete project.
+Run `factory apply` to prepare the working copy. Edit any handwritten files
+covered by the declaration, then run `factory apply` and `factory validate`
+before committing. Managed application objects retain the Python and SQLite
+generation and validation rules.
 
-## Developing the factory
+## Inspect, review and apply
 
-```
-python -m venv .venv && .venv/bin/pip install -e .
-.venv/bin/pytest          # drives the commands against fake projects with real git
+Use `factory catalog` to inspect accepted or submitted item states,
+`factory proposals` to list pending revisions, and `factory inspect REVISION` to
+see a revision's purpose, per-item edits, pins, and source diff. The same
+revision can be opened in a separate working copy with `factory checkout`.
+
+Push the proposal branch and open a pull request. The generated PR workflow
+validates its exact commit. The protected review workflow records decisions
+on that commit and the separate apply operation checks the current item
+iterations and pins before publishing. See the [GitHub setup and command
+reference](docs/rules.md) for permissions and local use.
+
+The [Sticker Board project](examples/sticker-board) shows an accepted project
+with Python operations and SQLite migrations.
+
+## Develop the factory
+
+```sh
+python -m pip install -e .
+python -m pytest -q
 ```

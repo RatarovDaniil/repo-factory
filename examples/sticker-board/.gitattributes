@@ -1,0 +1,6 @@
+
+# Factory compares exact file bytes across checkouts.
+.factory/** -text
+objects/** -text
+migrations/** -text
+conftest.py -text

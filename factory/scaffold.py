@@ -7,8 +7,11 @@ from pathlib import Path
 
 from . import __version__
 from .changes import OPERATIONS, load_changes, replay
+from .git_store import Repository
+from .hosted import workflows
 from .model import FactoryError
 from .project import apply, git
+from .proposal_state import STATE, upgrade
 
 ACTION = "RatarovDaniil/repo-factory"
 SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -93,6 +96,57 @@ def new_repo(path: Path) -> list[str]:
     if git(path, "init", "-b", "main") is not None:
         done.append("initialised git on branch main")
     return done
+
+
+PROPOSAL_GUIDE = """+# Object repository workflow
+
+Start a branch with `factory new-change NAME`. Fill in the declaration, generate
+its expected files with `factory apply`, and commit the resulting source. Use
+`factory validate` for the working copy and `factory submit` to capture a revision.
+
+Use `factory proposals`, `factory inspect REVISION`, and `factory catalog` to
+inspect pending work and the source it describes. Review and application are
+separate decisions on an exact revision. For hosted approval and publication,
+configure the generated workflows as described in the
+[workflow reference](https://github.com/RatarovDaniil/repo-factory/blob/main/docs/rules.md).
+"""
+
+EXACT_FILES = (
+    "\n# Factory compares exact file bytes across checkouts.\n"
+    ".factory/** -text\n"
+    "objects/** -text\n"
+    "migrations/** -text\n"
+    "conftest.py -text\n"
+)
+
+
+def upgrade_project(path: Path, *, initial: bool = False, action_ref: str = "main") -> None:
+    repo = Repository(path)
+    previous = repo.worktree()
+    if STATE in previous:
+        return
+    if initial:
+        source = previous
+    else:
+        if repo.run("status", "--porcelain", "--untracked-files=normal", "--", str(path.resolve())).strip():
+            raise FactoryError("commit or set aside edits before upgrading accepted source")
+        # Use the accepted Git bytes, even when the legacy checkout has CRLF conversion.
+        source = repo.tree("HEAD")
+    candidate = upgrade(source)
+    attrs_path = ".gitattributes"
+    attrs_mode, attrs = candidate.get(attrs_path, ("100644", b""))
+    candidate[attrs_path] = attrs_mode, attrs.rstrip(b"\n") + EXACT_FILES.encode()
+    for file, text in workflows(action_ref).items():
+        old = source.get(file)
+        if old is not None and old[1].decode("utf-8").replace("\r\n", "\n") != WORKFLOW:
+            raise FactoryError(f"upgrade would replace a custom workflow at {file}")
+        candidate[file] = "100644", text.encode()
+    legacy = template(path.resolve().name)
+    for file in ("README.md", "CLAUDE.md"):
+        old = source.get(file)
+        if initial or (old and old[1].decode("utf-8").replace("\r\n", "\n") == legacy[file]):
+            candidate[file] = "100644", PROPOSAL_GUIDE.encode()
+    repo.write(candidate, previous)
 
 
 def new_change(root: Path, slug: str, branch: bool = True) -> list[str]:

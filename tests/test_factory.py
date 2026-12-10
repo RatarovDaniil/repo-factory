@@ -137,7 +137,7 @@ def failed(output: str) -> list[str]:
 @pytest.fixture
 def empty(tmp_path):
     root = tmp_path / "shop"
-    code, out = factory(REPO, "new-repo", str(root))
+    code, out = factory(REPO, "new-repo", "--legacy", str(root))
     assert code == 0, out
     commit(root, "init")
     return root
