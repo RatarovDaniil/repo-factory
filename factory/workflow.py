@@ -376,7 +376,8 @@ class Workflow:
         for attempt in range(3):
             head = self.head()
             current = project.combine(self.repo.tree(head), approved)
-            accepted = self.repo.commit(current.tree, head, f"Accept factory proposal {draft['id']}")
+            tree = project.archive(current.tree, current.draft)
+            accepted = self.repo.commit(tree, head, f"Accept factory proposal {draft['id']}")
             applied_review = {**review, "accepted": accepted}
             review_commit = self._record_commit(applied_review, commit, "Record proposal application")
             try:

@@ -11,7 +11,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-      - uses: "RatarovDaniil/repo-factory@main"
+      - uses: "RatarovDaniil/repo-factory@v0.2.0"
         with:
           operation: validate
           revision: ${{ github.event.pull_request.head.sha }}

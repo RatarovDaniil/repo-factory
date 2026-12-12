@@ -24,7 +24,7 @@ def test_draft_round_trip_and_legacy_catalog():
     draft = make_draft("edit", "a" * 40, "b" * 40)
     assert read_draft({DRAFT: ("100644", draft_bytes(draft))}) == draft
     projection = catalog(tree)
-    assert projection["objects"]["Sticker"]["iteration"] == 2
+    assert projection["objects"]["Sticker"]["iteration"].startswith("2-")
     assert any(link["target"] == "Board" for link in projection["relationships"].values())
     migrated = upgrade(tree)
     assert catalog(migrated) == projection
@@ -224,3 +224,36 @@ def test_invalid_relationship_kind_definition_reports_the_missing_rule():
     rules = {"relationships": {"calls": {"attributes": {}}}}
     with pytest.raises(FactoryError, match=r"kinds\.json.*calls.*source.*target"):
         proposals.upgrade({proposals.RULES: _blob(json.dumps(rules))})
+
+
+def test_iterations_read_as_a_count_and_a_digest():
+    from factory import proposal_state as proposals
+
+    base = proposals.upgrade({})
+    make = _draft(proposals, "make")
+    make["objects"]["Widget"] = _app(
+        {"add_object": None}, {"add_operation": {"name": "show", "output": "none", "note": "Show it."}}
+    )
+    first = proposals.prepare(base, base, make)
+    created = first.changes[0]["after"]
+    assert created.startswith("1-") and proposals.ITERATION.fullmatch(created)
+    assert f"version: {created}\n" in first.tree["objects/widget/object.yaml"][1].decode()
+
+    edit = _draft(proposals, "edit")
+    edit["objects"]["Widget"] = _app(
+        {"change_operation": {"name": "show", "note": "Show it differently."}}, iteration=created
+    )
+    path = "objects/widget/operations/show.py"
+    variant = {**first.tree, path: _blob("def show(db):\n    return None\n")}
+    edited = proposals.prepare(first.tree, variant, edit).changes[0]["after"]
+    assert edited.startswith("2-") and edited.split("-")[1] != created.split("-")[1]
+    with pytest.raises(FactoryError, match="does not change"):
+        proposals.prepare(first.tree, first.tree, edit)
+
+    for stale in (1, "1", created.split("-")[1], "0-" + "a" * 16):
+        edit["objects"]["Widget"]["iteration"] = stale
+        with pytest.raises(FactoryError, match="iteration must look like"):
+            proposals.prepare(first.tree, variant, edit)
+    edit["objects"]["Widget"]["iteration"] = "1-" + "a" * 16
+    with pytest.raises(FactoryError, match="expected iteration"):
+        proposals.prepare(first.tree, variant, edit)

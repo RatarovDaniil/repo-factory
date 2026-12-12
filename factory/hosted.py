@@ -2,6 +2,8 @@
 
 import json
 
+from . import __version__
+
 
 VALIDATION = """\
 name: Validate factory proposal
@@ -158,7 +160,10 @@ jobs:
 """
 
 
-def workflows(action_ref: str = "main") -> dict[str, str]:
+RELEASE = f"v{__version__}"
+
+
+def workflows(action_ref: str = RELEASE) -> dict[str, str]:
     action = json.dumps(f"RatarovDaniil/repo-factory@{action_ref}")
     return {
         ".github/workflows/validate.yml": VALIDATION.replace("FACTORY_ACTION", action),

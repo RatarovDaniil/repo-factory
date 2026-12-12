@@ -5,9 +5,18 @@
 The accepted branch contains `.factory/state.json`, `.factory/kinds.json`, the
 project files, and the migrations. Each object and relationship has its own
 iteration. An iteration identifies one state of an item, including the contents
-and modes of its authored files. Different states can have unrelated iteration
-numbers. A proposal can change several items, and proposals that change unrelated
-items can be accepted in either order.
+and modes of its authored files. It is written as a count and a digest, for
+example `3-9f2c41d07ab35e18`. The count goes up by one with each edit and is
+there for people to read. The digest is taken from the item's state, and is what
+the factory compares, so two different edits of `Board` at count 2 both read
+`3-...` with different digests. Copy iterations from `factory catalog` or from
+the object's `object.yaml`. Any edit to an item's authored files changes its
+iteration, so run `factory apply` again before committing.
+
+A proposal can change several items, and proposals that change unrelated items
+can be accepted in either order. When a proposal is accepted, its declaration is
+kept on the accepted branch as `changes/<proposal-id>.yaml`, so the purpose and
+intent of every change stay readable there.
 
 A proposal branch contains `.factory/proposal.yaml`, its proposed files, and the
 generated results. The declaration uses these fields.
@@ -72,6 +81,7 @@ factory.toml                 # factory version, allowed third-party imports
 .factory/state.json          # accepted item versions and ordered migration paths
 .factory/kinds.json          # object and relationship rules
 .factory/proposal.yaml       # declaration on a proposal branch
+changes/<proposal-id>.yaml   # written on accept; the declaration of each accepted proposal
 migrations/<proposal-id>.sql # generated when a proposal alters the schema
 conftest.py                  # generated; gives tests a `db` with all migrations applied
 objects/<object>/

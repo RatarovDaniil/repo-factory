@@ -66,7 +66,7 @@ jobs:
             exit 1
           fi
           git switch --detach
-      - uses: "RatarovDaniil/repo-factory@main"
+      - uses: "RatarovDaniil/repo-factory@v0.2.0"
         with:
           operation: ${{ inputs.operation }}
           revision: ${{ inputs.revision }}
@@ -97,7 +97,7 @@ jobs:
             exit 1
           fi
           git switch --detach "$REVISION"
-      - uses: "RatarovDaniil/repo-factory@main"
+      - uses: "RatarovDaniil/repo-factory@v0.2.0"
         with:
           operation: validate
           revision: ${{ inputs.revision }}
@@ -124,7 +124,7 @@ jobs:
             exit 1
           fi
           git switch --detach
-      - uses: "RatarovDaniil/repo-factory@main"
+      - uses: "RatarovDaniil/repo-factory@v0.2.0"
         with:
           operation: accept
           revision: ${{ inputs.revision }}

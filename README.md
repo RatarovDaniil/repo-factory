@@ -8,7 +8,7 @@ with the actual files and generated results.
 ## Install
 
 ```sh
-python -m pip install git+https://github.com/RatarovDaniil/repo-factory.git@main
+python -m pip install git+https://github.com/RatarovDaniil/repo-factory.git@v0.2.0
 ```
 
 Create a project with `factory new-repo my-project`, or run `factory upgrade` in
@@ -24,7 +24,8 @@ factory new-change add-sticker
 
 Fill in the purpose and the object or relationship edits in
 `.factory/proposal.yaml`. Each edit has an intent and a starting iteration, or a
-null iteration for a new item. Add only the iteration requirements the proposal
+null iteration for a new item. An iteration looks like `3-9f2c41d07ab35e18`;
+`factory catalog` lists the current ones. Add only the iteration requirements the proposal
 relies on to `requires`.
 
 Run `factory apply` to prepare the working copy. Edit any handwritten files

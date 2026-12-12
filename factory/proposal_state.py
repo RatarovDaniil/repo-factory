@@ -26,6 +26,9 @@ APPLICATION = "application"
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 LINK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+# An iteration reads "<count>-<digest>": the count is for people, the digest is what gets compared.
+ITERATION = re.compile(r"([1-9][0-9]*)-([0-9a-f]{16})")
+ARCHIVE = "changes/{id}.yaml"
 MODES = {"100644", "100755"}
 DEFAULT_RULES = {"objects": {APPLICATION: {}}, "relationships": {"uses": {
     "source": [APPLICATION], "target": [APPLICATION],
@@ -135,6 +138,15 @@ def draft_bytes(draft: Draft) -> bytes:
     return yaml.safe_dump(draft, sort_keys=False, allow_unicode=True).encode()
 
 
+def archive(tree: Tree, draft: Draft) -> Tree:
+    """Keep an accepted declaration on the accepted branch, so its history stays readable there."""
+    path = ARCHIVE.format(id=draft["id"])
+    if path in tree:
+        raise FactoryError(f"{path}: proposal ID is already in accepted history")
+    note = b"# Accepted proposal, written by `factory accept`. Do not edit.\n"
+    return {**tree, path: ("100644", note + draft_bytes(draft))}
+
+
 def read_draft(tree: Tree) -> Draft:
     try:
         draft = yaml.load(tree[DRAFT][1], Loader=_UniqueLoader)
@@ -145,8 +157,17 @@ def read_draft(tree: Tree) -> Draft:
 
 
 def _iteration(value, label: str, *, nullable=False) -> None:
-    if not (nullable and value is None) and (type(value) is not int or value < 1):
-        raise FactoryError(f"{label}: iteration must be a positive integer" + (" or null" if nullable else ""))
+    if not (nullable and value is None) and (not isinstance(value, str) or not ITERATION.fullmatch(value)):
+        raise FactoryError(f"{label}: iteration must look like 3-0123456789abcdef, as shown by `factory catalog`"
+                           + (", or be null" if nullable else ""))
+
+
+def _count(iteration: str | None) -> int:
+    return int(ITERATION.fullmatch(iteration).group(1)) if iteration is not None else 0
+
+
+def _digest(iteration: str | None) -> str | None:
+    return ITERATION.fullmatch(iteration).group(2) if iteration is not None else None
 
 
 def _item_key(value: str) -> bool:
@@ -194,9 +215,10 @@ def _app_fields(obj: Obj) -> dict:
     ], "internal": obj.internal}
 
 
-def _applications(data: dict) -> dict[str, Obj]:
+def _applications(data: dict, *, labels: bool = True) -> dict[str, Obj]:
+    """Application objects; `labels` keeps the full iteration as the version, otherwise only its count."""
     applications = {
-        name: Obj(name, item["iteration"], fields=[Field(**field) for field in item["fields"]],
+        name: Obj(name, item["iteration"] if labels else _count(item["iteration"]), fields=[Field(**field) for field in item["fields"]],
                   operations=[Operation(op["name"], dict(op["input"]), op["output"]) for op in item["operations"]],
                   internal=item["internal"])
         for name, item in data["objects"].items() if item["kind"] == APPLICATION
@@ -209,10 +231,10 @@ def _applications(data: dict) -> dict[str, Obj]:
 
 def _read_state(tree: Tree) -> dict:
     data = _mapping(_json_file(tree, STATE), STATE,
-                    required=("objects", "relationships", "migrations", "migration_digests", "imported"), optional=())
+                    required=("objects", "relationships", "migrations", "migration_digests"), optional=())
     if not isinstance(data["migrations"], list):
         raise FactoryError(f"{STATE}: migrations must be an ordered list")
-    for field in ("objects", "relationships", "migration_digests", "imported"):
+    for field in ("objects", "relationships", "migration_digests"):
         _mapping(data[field], f"{STATE} {field}")
     return data
 
@@ -264,9 +286,9 @@ def _fingerprint(key: str, item: dict, tree: Tree) -> str:
     return hashlib.sha256(_json([key, record, files])).hexdigest()
 
 
-def _version(data: dict, key: str, item: dict, tree: Tree) -> int:
-    fingerprint = _fingerprint(key, item, tree)
-    return data["imported"].get(fingerprint, int(fingerprint, 16))
+def _version(key: str, item: dict, tree: Tree, count: int) -> str:
+    """The iteration of an item state: the given count plus a digest of the state itself."""
+    return f"{count}-{_fingerprint(key, item, tree)[:16]}"
 
 
 def upgrade(tree: Tree) -> Tree:
@@ -287,7 +309,7 @@ def upgrade(tree: Tree) -> Tree:
             raise FactoryError(f"{change.path}: expected legacy change number {number:04d} in changes/")
     old = replay(changes)
     data = {"objects": {}, "relationships": {}, "migrations": list(old.migrations),
-            "migration_digests": {}, "imported": {}}
+            "migration_digests": {}}
     for path, contents in derived_files(old).items():
         if changes:
             result.setdefault(path, ("100644", contents.encode()))
@@ -295,16 +317,19 @@ def upgrade(tree: Tree) -> Tree:
         path: _blob_signature(("100644", contents.encode())) for path, contents in old.migrations.items()
     }
     for name, obj in old.objects.items():
-        item = {"kind": APPLICATION, "iteration": obj.version, **_app_fields(obj)}
+        item = {"kind": APPLICATION, **_app_fields(obj)}
+        item["iteration"] = _version(f"object/{name}", item, result, obj.version)
         data["objects"][name] = item
-        data["imported"][_fingerprint(f"object/{name}", item, result)] = obj.version
         for index, target in enumerate(obj.uses):
             id = f"legacy-{snake(name).replace('_', '-')}-{index:06d}-{snake(target).replace('_', '-')}"
             link = {"kind": "uses", "source": name, "target": target, "attributes": {}}
-            link["iteration"] = _version(data, f"relationship/{id}", link, result)
+            link["iteration"] = _version(f"relationship/{id}", link, result, 1)
             data["relationships"][id] = link
     result.setdefault(RULES, ("100644", _json(DEFAULT_RULES)))
     result[STATE] = "100644", _json(data)
+    # Generated files carry the imported iterations, so they are written afresh.
+    for path, contents in derived_files(State(objects=_applications(data))).items() if old.objects else ():
+        result[path] = "100644", contents.encode()
     if old.objects or old.migrations:
         result["conftest.py"] = _ordered_conftest()
     _rules(result)
@@ -620,12 +645,12 @@ def _transition(base: Tree, candidate: Tree, draft: Draft) -> Plan:
             del data["relationships"][id]
         else:
             value = _check_link(value, key)
-            data["relationships"][id] = dict(value, iteration=_version(data, key, value, target))
+            data["relationships"][id] = dict(value, iteration=_version(key, value, target, _count(edit["iteration"]) + 1))
         for link in (old, value):
             if link is not None:
                 affected.update(f"object/{link[end]}" for end in ("source", "target"))
 
-    interpreter = State(objects=_applications(previous))
+    interpreter = State(objects=_applications(previous, labels=False))
     handwritten: Patch = {}
     owned_edits: dict[str, set[str]] = {}
     allowed_paths = set()
@@ -666,7 +691,7 @@ def _transition(base: Tree, candidate: Tree, draft: Draft) -> Plan:
             allowed: set[str] = set()
             removed: set[str] = set()
             try:
-                _apply_edit(interpreter, Edit(name, old["iteration"] if old else 0, operations), statements, allowed, removed)
+                _apply_edit(interpreter, Edit(name, _count(old["iteration"]) if old else 0, operations), statements, allowed, removed)
             except (FactoryError, TypeError, ValueError, KeyError) as error:
                 raise FactoryError(f"{key}: {error}") from error
             sql[key] = tuple(statements)
@@ -696,9 +721,9 @@ def _transition(base: Tree, candidate: Tree, draft: Draft) -> Plan:
             raise FactoryError(f"object/{name}: add_uses and remove_uses require matching typed uses relationship edits")
 
     result = _with_patch(target, handwritten)
-    for name in draft["objects"]:
+    for name, edit in draft["objects"].items():
         if (item := data["objects"].get(name)) is not None:
-            item["iteration"] = _version(data, f"object/{name}", item, result)
+            item["iteration"] = _version(f"object/{name}", item, result, _count(edit["iteration"]) + 1)
     migration = f"migrations/{draft['id']}.sql"
     statements = [line for lines in sql.values() for line in lines]
     if statements:
@@ -739,7 +764,7 @@ def _transition(base: Tree, candidate: Tree, draft: Draft) -> Plan:
         section = "objects" if category == "object" else "relationships"
         item = data[section].get(id)
         after = item["iteration"] if item is not None else None
-        if after == edit["iteration"]:
+        if after == edit["iteration"] or (after is not None and _digest(after) == _digest(edit["iteration"])):
             raise FactoryError(f"{key}: the declared edit does not change item state")
         paths = owned_edits.get(key, set()).intersection(changed)
         if category == "object":
@@ -802,7 +827,8 @@ def validate_snapshot(tree: Tree) -> None:
     for category, section in (("object", "objects"), ("relationship", "relationships")):
         for id, item in data[section].items():
             key = f"{category}/{id}"
-            if item["iteration"] != _version(data, key, item, target):
+            _iteration(item.get("iteration"), f"{STATE} {key}")
+            if item["iteration"] != _version(key, item, target, _count(item["iteration"])):
                 raise FactoryError(f"{key}: saved iteration differs from the current item state")
     for path, expected in _generated(data, target).items():
         if target.get(path) != expected:

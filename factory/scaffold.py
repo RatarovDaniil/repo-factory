@@ -8,7 +8,7 @@ from pathlib import Path
 from . import __version__
 from .changes import OPERATIONS, load_changes, replay
 from .git_store import Repository
-from .hosted import workflows
+from .hosted import RELEASE, workflows
 from .model import FactoryError
 from .project import apply, git
 from .proposal_state import STATE, upgrade
@@ -98,7 +98,7 @@ def new_repo(path: Path) -> list[str]:
     return done
 
 
-PROPOSAL_GUIDE = """+# Object repository workflow
+PROPOSAL_GUIDE = """# Object repository workflow
 
 Start a branch with `factory new-change NAME`. Fill in the declaration, generate
 its expected files with `factory apply`, and commit the resulting source. Use
@@ -120,7 +120,7 @@ EXACT_FILES = (
 )
 
 
-def upgrade_project(path: Path, *, initial: bool = False, action_ref: str = "main") -> None:
+def upgrade_project(path: Path, *, initial: bool = False, action_ref: str = RELEASE) -> None:
     repo = Repository(path)
     previous = repo.worktree()
     if STATE in previous:

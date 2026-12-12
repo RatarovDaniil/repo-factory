@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .hosted import RELEASE
 from .model import FactoryError
 from .project import apply, check_version, load_settings
 from .proposal_state import DRAFT, STATE
@@ -20,7 +21,7 @@ REMOTE_READERS = {"new-change", "apply", "validate", "proposals", "catalog", "in
 
 def _proposal_commands(commands):
     parser = commands.add_parser("upgrade", help="convert accepted history to the proposal workflow")
-    parser.add_argument("--action-ref", default="main")
+    parser.add_argument("--action-ref", default=RELEASE)
 
     parser = commands.add_parser("submit", help="validate and retain an exact committed proposal")
     parser.add_argument("revision", nargs="?", default="HEAD")
@@ -33,7 +34,7 @@ def _proposal_commands(commands):
     parser.add_argument("revision", nargs="?")
     parser.add_argument("--kind")
     parser.add_argument("--id", dest="identity")
-    parser.add_argument("--iteration", type=int)
+    parser.add_argument("--iteration")
     parser.add_argument("--connection")
     parser.add_argument("--remote", help="read from the current state on this Git remote")
 
@@ -119,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     repo = commands.add_parser("new-repo", help="create a new project")
     repo.add_argument("path")
     repo.add_argument("--legacy", action="store_true", help="create the previous numbered project format")
-    repo.add_argument("--action-ref", default="main", help="trusted factory Action ref used by generated workflows")
+    repo.add_argument("--action-ref", default=RELEASE, help="trusted factory Action ref used by generated workflows")
     _proposal_commands(commands)
 
     args = parser.parse_args(argv)

@@ -213,3 +213,35 @@ def test_fresh_clone_with_line_ending_conversion(project, tmp_path):
     revision = propose(viewer, "add-board", create("Board"))
     assert (viewer / "README.md").read_bytes() == readme
     assert json.loads(cli(viewer, "catalog", revision))["objects"]["Board"]["iteration"]
+
+
+def test_accepted_proposal_is_kept_readable_on_the_accepted_branch(project):
+    board = propose(project, "add-board", create("Board"))
+    cli(project, "review", board, "approve")
+    cli(project, "accept", board)
+    kept = [path for path in git(project, "ls-tree", "-r", "--name-only", "main", "changes/").splitlines()
+            if path.endswith(".yaml")]
+    assert len(kept) == 1 and kept[0].startswith("changes/add-board-")
+    record = yaml.safe_load(git(project, "show", f"main:{kept[0]}"))
+    assert record["purpose"] == "add-board" and record["objects"]["Board"]["intent"] == "Create Board"
+    assert Path(kept[0]).stem == record["id"]
+
+    version = object_iteration(project, "Board")
+    assert version.startswith("1-")
+    follow_on = propose(project, "edit-board", {"Board": {"iteration": version, "intent": "Add colour", "operations": [
+        {"add_field": {"name": "colour", "type": "optional(string)"}}]}})
+    cli(project, "review", follow_on, "approve")
+    cli(project, "accept", follow_on)
+    assert object_iteration(project, "Board").startswith("2-")
+    assert len(git(project, "ls-tree", "-r", "--name-only", "main", "changes/").splitlines()) >= 2
+    git(project, "switch", "--detach", "main")
+    cli(project, "validate", "--no-tests")
+
+
+def test_new_projects_pin_the_released_action(project):
+    from factory import __version__
+
+    for name in ("validate.yml", "proposals.yml"):
+        text = (project / ".github/workflows" / name).read_text(encoding="utf-8")
+        assert f"repo-factory@v{__version__}" in text and "repo-factory@main" not in text
+    assert (project / "README.md").read_text(encoding="utf-8").startswith("# ")
