@@ -51,7 +51,40 @@ function diffRows(before, after) {
   return [...result, ...[...old.values()].map((row) => ({ ...row, status: 'removed' }))]
 }
 
-function describeObject(id, before, after) {
+function snake(name) {
+  return name.replace(/(?<!^)(?=[A-Z])/g, '_').toLowerCase()
+}
+
+// What the tests say about one operation in one snapshot.
+// state: passed, failed, unwritten (still the generated stub), none (no tests), unknown (tests were not run).
+function evidence(objectId, operation, results, touched) {
+  const folder = `objects/${snake(objectId)}`
+  const file = `${folder}/tests/${operation}_test.py`
+  const tests = results?.[file] ?? []
+  const failed = tests.filter((test) => test.outcome === 'failed')
+  const state = !results ? 'unknown'
+    : !tests.length ? 'none'
+    : failed.length && failed.every((test) => /write the tests for/.test(test.message ?? '')) ? 'unwritten'
+    : failed.length ? 'failed' : 'passed'
+  return {
+    state,
+    tests,
+    codeChanged: touched.has(`${folder}/operations/${operation}.py`),
+    testsChanged: touched.has(file),
+  }
+}
+
+export function evidenceText(item) {
+  const { state, tests } = item
+  const failed = tests.filter((test) => test.outcome === 'failed')
+  if (state === 'unknown') return 'tests were not run'
+  if (state === 'none') return 'no tests'
+  if (state === 'unwritten') return 'tests not written yet'
+  if (state === 'failed') return `${failed.length} of ${tests.length} test${tests.length === 1 ? '' : 's'} fail: ${failed.map((test) => test.name).join(', ')}`
+  return `${tests.length} test${tests.length === 1 ? '' : 's'} pass`
+}
+
+function describeObject(id, before, after, results, touched) {
   const status = !before ? 'added' : !after ? 'removed' : before.iteration === after.iteration ? 'same' : 'changed'
   const a = plainRows(before)
   const b = plainRows(after)
@@ -61,7 +94,9 @@ function describeObject(id, before, after) {
     object: after ?? before,
     before,
     fields: diffRows(a.fields, b.fields),
-    operations: diffRows(a.operations, b.operations),
+    operations: diffRows(a.operations, b.operations).map((row) =>
+      row.status === 'removed' ? row : { ...row, evidence: evidence(id, row.name, results, touched) },
+    ),
   }
 }
 
@@ -82,13 +117,18 @@ function overlay(catalog, proposal) {
   return { objects, relationships, stale }
 }
 
-function makeView(catalog, proposal) {
+function makeView(catalog, proposal, acceptedTests) {
   const next = proposal ? overlay(catalog, proposal) : { ...catalog, stale: [] }
   const intents = Object.fromEntries((proposal?.changes ?? []).map((change) => [change.key, change.intent]))
   const ids = new Set([...Object.keys(catalog.objects), ...Object.keys(next.objects)])
+  const results = proposal ? proposal.tests : acceptedTests
+  const touched = new Set((proposal?.changes ?? []).flatMap((change) => change.files))
   const objects = {}
   for (const id of ids) {
-    objects[id] = { ...describeObject(id, catalog.objects[id], next.objects[id]), intent: intents[`object/${id}`] }
+    objects[id] = {
+      ...describeObject(id, catalog.objects[id], next.objects[id], results, touched),
+      intent: intents[`object/${id}`],
+    }
   }
   const links = {}
   for (const id of new Set([...Object.keys(catalog.relationships), ...Object.keys(next.relationships)])) {
@@ -97,7 +137,17 @@ function makeView(catalog, proposal) {
     const status = !before ? 'added' : !after ? 'removed' : before.iteration === after.iteration ? 'same' : 'changed'
     links[id] = { id, status, link: after ?? before, intent: intents[`relationship/${id}`] }
   }
-  return { proposal, objects, links, stale: next.stale }
+  // Operations this proposal adds or changes, or whose code it edits, that lack passing tests.
+  const concerns = []
+  let checked = 0
+  for (const object of Object.values(objects)) {
+    for (const row of object.operations) {
+      if (!proposal || !row.evidence || !(row.status !== 'same' || row.evidence.codeChanged)) continue
+      checked += 1
+      if (row.evidence.state !== 'passed') concerns.push({ object: object.id, operation: row.name, evidence: row.evidence })
+    }
+  }
+  return { proposal, objects, links, stale: next.stale, concerns, checked, testsRun: Boolean(results) }
 }
 
 // Two proposals overlap when they change the same item, or one relies on an item the other changes.
@@ -118,7 +168,10 @@ function height(view) {
 }
 
 export function buildModel(data) {
-  const views = [makeView(data.catalog, null), ...data.proposals.map((proposal) => makeView(data.catalog, proposal))]
+  const views = [
+    makeView(data.catalog, null, data.tests),
+    ...data.proposals.map((proposal) => makeView(data.catalog, proposal, data.tests)),
+  ]
 
   const heights = {}
   const touched = new Set()

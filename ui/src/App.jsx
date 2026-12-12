@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Background, Controls, ReactFlow } from '@xyflow/react'
 import Details from './Details.jsx'
 import ObjectNode from './ObjectNode.jsx'
@@ -14,20 +14,54 @@ export default function App() {
   const [selection, setSelection] = useState(null)
   const [detailed, setDetailed] = useState(null)
 
+  // Live data from `npm run app` when it is there, otherwise the file written by `npm run data`.
+  const load = useCallback(async () => {
+    const read = async (url) => {
+      const response = await fetch(url)
+      if (!response.ok) {
+        const detail = await response.json().catch(() => null)
+        throw new Error(detail?.error ?? `${url}: ${response.status}`)
+      }
+      return response.json()
+    }
+    const probe = await fetch('./api/data', { method: 'HEAD' }).catch(() => null)
+    const live = probe && (probe.headers.get('content-type') ?? '').includes('application/json')
+    return read(live ? './api/data' : './data.json')
+  }, [])
+
+  const selected = useRef(null) // revision of the proposal on screen, to keep it selected across reloads
+  const refresh = useCallback(async () => {
+    const loaded = await load()
+    setData(loaded)
+    const found = loaded.proposals.findIndex((proposal) => proposal.revision === selected.current)
+    setIndex(found + 1)
+    return loaded
+  }, [load])
+
   useEffect(() => {
-    fetch('./data.json')
-      .then((response) => {
-        if (!response.ok) throw new Error(`data.json: ${response.status}`)
-        return response.json()
-      })
+    load()
       .then((loaded) => {
         setData(loaded)
         const wanted = new URLSearchParams(window.location.search).get('proposal')
         const found = loaded.proposals.findIndex((proposal) => shortName(proposal.id) === wanted)
-        if (found >= 0) setIndex(found + 1)
+        if (found >= 0) {
+          selected.current = loaded.proposals[found].revision
+          setIndex(found + 1)
+        }
       })
       .catch((problem) => setError(String(problem.message ?? problem)))
-  }, [])
+  }, [load])
+
+  const review = useCallback(async (revision, decision, item) => {
+    const response = await fetch('./api/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision, decision, ...(item ? { item } : {}) }),
+    })
+    const result = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(result.error ?? `review failed: ${response.status}`)
+    await refresh()
+  }, [refresh])
 
   const model = useMemo(() => (data ? buildModel(data) : null), [data])
   // Small projects open every card; larger ones start with names only, so the shape stays readable.
@@ -38,14 +72,14 @@ export default function App() {
     return (
       <main className="message">
         <h1>Nothing to show yet</h1>
-        <p>Create the data with <code>npm run data -- path/to/project</code>, then reload.</p>
+        <p>Start with <code>npm run app -- path/to/project</code>, or write a snapshot with <code>npm run data -- path/to/project</code> and reload.</p>
         <p className="muted">{error}</p>
       </main>
     )
   }
   if (!flow) return <main className="message"><p className="muted">Loading…</p></main>
 
-  const view = model.views[index]
+  const view = model.views[index] ?? model.views[0]
   const objects = Object.keys(view.objects).length
   const relationships = Object.keys(view.links).length
   return (
@@ -68,7 +102,11 @@ export default function App() {
           </span>
         )}
       </header>
-      <Sidebar data={data} model={model} index={index} onSelect={(next) => { setIndex(next); setSelection(null) }} />
+      <Sidebar data={data} model={model} index={index} onSelect={(next) => {
+        selected.current = next > 0 ? data.proposals[next - 1].revision : null
+        setIndex(next)
+        setSelection(null)
+      }} />
       <div className="canvas">
         {objects ? (
           <ReactFlow
@@ -94,7 +132,7 @@ export default function App() {
           <main className="message"><p className="muted">This project has no objects yet.</p></main>
         )}
       </div>
-      <Details data={data} model={model} index={index} selection={selection} onClose={() => setSelection(null)} />
+      <Details data={data} model={model} index={index} selection={selection} onClose={() => setSelection(null)} onReview={data.live ? review : null} />
     </div>
   )
 }

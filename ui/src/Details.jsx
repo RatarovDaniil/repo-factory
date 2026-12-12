@@ -1,4 +1,5 @@
-import { shortName } from './graph.js'
+import { useState } from 'react'
+import { evidenceText, shortName } from './graph.js'
 
 const MARK = { added: '+', removed: '−', changed: '~', same: '' }
 
@@ -13,6 +14,12 @@ function Rows({ title, items, empty }) {
               <span className="mark">{MARK[item.status ?? 'same']}</span>
               <code>{item.name}</code> <span className="muted">{item.detail}</span>
               {item.was && <div className="muted was">was {item.was}</div>}
+              {item.evidence && (
+                <div className={`was evidence ${item.evidence.state}`}>
+                  <span className={`dot ${item.evidence.state}`} /> {evidenceText(item.evidence)}
+                  {item.evidence.codeChanged && !item.evidence.testsChanged && ' · code changed, tests not touched'}
+                </div>
+              )}
             </li>
           ))}
         </ul>
@@ -27,7 +34,37 @@ function Status({ status }) {
   return status === 'same' ? null : <span className={`badge ${status}`}>{status === 'added' ? 'new' : status}</span>
 }
 
-function ProposalSummary({ data, model, index }) {
+const DECISION = { approve: { text: 'approved', tone: 'added' }, deny: { text: 'denied', tone: 'removed' } }
+
+function Decision({ value }) {
+  const shown = DECISION[value]
+  return shown ? <span className={`badge ${shown.tone}`}>{shown.text}</span> : null
+}
+
+function ReviewButtons({ onReview, revision, item, current, small }) {
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState(null)
+  const act = async (decision) => {
+    setBusy(true)
+    setProblem(null)
+    try {
+      await onReview(revision, decision, item)
+    } catch (error) {
+      setProblem(error.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className={`review-buttons${small ? ' small' : ''}`}>
+      <button className="approve" disabled={busy || current === 'approve'} onClick={() => act('approve')}>Approve</button>
+      <button className="deny" disabled={busy || current === 'deny'} onClick={() => act('deny')}>Deny</button>
+      {problem && <div className="callout removed">{problem}</div>}
+    </div>
+  )
+}
+
+function ProposalSummary({ data, model, index, onReview }) {
   const view = model.views[index]
   const { proposal } = view
   const others = data.proposals
@@ -49,6 +86,24 @@ function ProposalSummary({ data, model, index }) {
           </ul>
         </div>
       )}
+      <h3>Review</h3>
+      <p>
+        Whole proposal: {proposal.review?.whole ? <Decision value={proposal.review.whole} /> : <span className="muted">not decided</span>}
+      </p>
+      {proposal.review?.actor && Object.keys(proposal.review.items ?? {}).length > 0 && (
+        <p className="muted">Last decision recorded by {proposal.review.actor}.</p>
+      )}
+      {onReview ? (
+        <>
+          <ReviewButtons onReview={onReview} revision={proposal.revision} current={proposal.review?.whole} />
+          <p className="muted note">
+            Recorded in this project's local Git as {data.reviewer}. A decision on the whole proposal covers every item;
+            deciding one item below clears it. Accepting is a separate step: <code>factory accept</code>.
+          </p>
+        </>
+      ) : (
+        <p className="muted note">Read-only snapshot. Start the page with <code>npm run app</code> to record decisions.</p>
+      )}
       <h3>What changes</h3>
       <ul>
         {proposal.changes.map((change) => {
@@ -57,12 +112,37 @@ function ProposalSummary({ data, model, index }) {
           return (
             <li key={change.key} className="change">
               <span className="muted">{category}</span> <code>{id}</code> <Status status={status} />
+              <Decision value={proposal.review?.items?.[change.key]} />
               <div>{change.intent}</div>
               <div className="muted">{change.files.length} file{change.files.length === 1 ? '' : 's'} touched</div>
+              {onReview && (
+                <ReviewButtons small onReview={onReview} revision={proposal.revision} item={change.key}
+                  current={proposal.review?.items?.[change.key]} />
+              )}
             </li>
           )
         })}
       </ul>
+      <h3>Test evidence</h3>
+      {!view.testsRun ? (
+        <p className="muted">Tests were not run for this proposal.</p>
+      ) : !view.checked ? (
+        <p className="muted">This proposal adds or changes no operations.</p>
+      ) : !view.concerns.length ? (
+        <p><span className="dot passed" /> All {view.checked} added or changed operation{view.checked === 1 ? ' has' : 's have'} passing tests.</p>
+      ) : (
+        <>
+          <p>{view.concerns.length} of {view.checked} added or changed operation{view.checked === 1 ? '' : 's'} lack passing tests:</p>
+          <ul>
+            {view.concerns.map((concern) => (
+              <li key={`${concern.object}.${concern.operation}`}>
+                <span className={`dot ${concern.evidence.state}`} /> <code>{concern.object}.{concern.operation}</code>{' '}
+                <span className="muted">{evidenceText(concern.evidence)}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       <h3>Against other proposals</h3>
       {!others.length && <p className="muted">No other proposals.</p>}
       {clashing.length > 0 && (
@@ -85,10 +165,10 @@ function ProposalSummary({ data, model, index }) {
   )
 }
 
-export default function Details({ data, model, index, selection, onClose }) {
+export default function Details({ data, model, index, selection, onClose, onReview }) {
   const view = model.views[index]
   if (!selection || (selection.type === 'object' ? !view.objects[selection.id] : !view.links[selection.id])) {
-    if (index > 0) return <ProposalSummary data={data} model={model} index={index} />
+    if (index > 0) return <ProposalSummary key={view.proposal.revision} data={data} model={model} index={index} onReview={onReview} />
     return (
       <aside className="details">
         <p className="muted">Click an object or an arrow to see its details. Pick a proposal on the left to see what it would change.</p>

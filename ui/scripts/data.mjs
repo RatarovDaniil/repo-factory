@@ -1,39 +1,30 @@
-// Writes public/data.json for one project: the accepted catalog and every pending proposal.
+// Writes public/data.json for one project, for the read-only page.
 // Usage: npm run data -- <project-dir> [--remote origin]
-// Set FACTORY to the factory executable if it is not on PATH.
-import { execFileSync } from 'node:child_process'
+// Environment: FACTORY (factory executable, default `factory`), PYTHON (a Python with pytest,
+// default the one next to FACTORY, else python3), ACCEPTED (accepted branch, default main),
+// NO_TESTS=1 (skip running tests).
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { basename, dirname, resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { collect, settings } from './collect.mjs'
 
 const [project, ...extra] = process.argv.slice(2)
 if (!project) {
   console.error('usage: npm run data -- <project-dir> [--remote origin]')
   process.exit(2)
 }
-const root = resolve(process.env.INIT_CWD ?? '.', project)
-const factory = process.env.FACTORY ?? 'factory'
-
-function run(...args) {
-  try {
-    return JSON.parse(execFileSync(factory, ['-C', root, ...args, ...extra], { encoding: 'utf8', maxBuffer: 1 << 28 }))
-  } catch (error) {
-    console.error(error.stderr || error.message)
-    process.exit(1)
-  }
+let data
+try {
+  data = collect(settings(project, extra))
+} catch (error) {
+  console.error(error.message)
+  process.exit(1)
 }
-
-const catalog = run('catalog')
-const proposals = run('proposals').map((row) => {
-  // The source diff stays out on purpose: this view is about objects, not code.
-  const { diff, ...detail } = run('inspect', row.revision)
-  return { id: row.id, ...detail }
-})
 const target = resolve(dirname(fileURLToPath(import.meta.url)), '../public/data.json')
 mkdirSync(dirname(target), { recursive: true })
-writeFileSync(target, JSON.stringify({ project: basename(root), catalog, proposals }, null, 2) + '\n')
+writeFileSync(target, JSON.stringify(data, null, 2) + '\n')
 const count = (items) => Object.keys(items).length
 console.log(
-  `wrote ${target}: ${count(catalog.objects)} object(s), ${count(catalog.relationships)} relationship(s), ` +
-    `${proposals.length} pending proposal(s)`,
+  `wrote ${target}: ${count(data.catalog.objects)} object(s), ${count(data.catalog.relationships)} relationship(s), ` +
+    `${data.proposals.length} pending proposal(s)`,
 )

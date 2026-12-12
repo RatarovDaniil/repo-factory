@@ -137,3 +137,25 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
 .callout { border: 1px solid; border-radius: 6px; padding: 8px 10px; margin: 10px 0; }
 .callout.removed { border-color: var(--removed); background: var(--removed-bg); }
 .callout ul { margin-top: 6px; }
+
+.dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; align-self: center; margin-left: auto; background: var(--muted); }
+.details .dot { margin-left: 0; }
+.dot.passed { background: var(--added); }
+.dot.failed { background: var(--removed); }
+.dot.unwritten, .dot.none { background: transparent; border: 1.5px solid var(--changed); }
+.evidence.failed { color: var(--removed); }
+.evidence.unwritten, .evidence.none { color: var(--changed); }
+.evidence.passed, .evidence.unknown { color: var(--muted); }
+.chip.changed { color: var(--changed); border-color: var(--changed); background: var(--changed-bg); }
+
+.review-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.review-buttons button {
+  font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; padding: 6px 14px;
+  border: 1px solid var(--border); background: var(--chip); color: var(--text);
+}
+.review-buttons.small button { padding: 2px 10px; font-size: 12px; font-weight: 500; }
+.review-buttons .approve:not(:disabled):hover { border-color: var(--added); color: var(--added); }
+.review-buttons .deny:not(:disabled):hover { border-color: var(--removed); color: var(--removed); }
+.review-buttons button:disabled { opacity: 0.45; cursor: default; }
+.review-buttons .callout { flex-basis: 100%; }
+.note { font-size: 12.5px; }

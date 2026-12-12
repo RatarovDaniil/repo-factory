@@ -1,5 +1,5 @@
 import { Handle, Position } from '@xyflow/react'
-import { COMPACT_WIDTH, NODE_WIDTH, splitIteration } from './graph.js'
+import { COMPACT_WIDTH, NODE_WIDTH, evidenceText, splitIteration } from './graph.js'
 
 const MARK = { added: '+', removed: '−', changed: '~', same: '' }
 
@@ -13,6 +13,9 @@ function Section({ title, items }) {
           <span className="mark">{MARK[item.status]}</span>
           <span className="row-name">{item.name}</span>
           <span className="row-detail" title={item.was ? `was ${item.was}` : item.detail}>{item.detail}</span>
+          {item.evidence && item.evidence.state !== 'unknown' && (
+            <span className={`dot ${item.evidence.state}`} title={evidenceText(item.evidence)} />
+          )}
         </div>
       ))}
     </div>

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "data": "node scripts/data.mjs",
+    "app": "node scripts/app.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview"
