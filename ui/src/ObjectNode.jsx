@@ -1,5 +1,5 @@
 import { Handle, Position } from '@xyflow/react'
-import { COMPACT_WIDTH, NODE_WIDTH, evidenceText, splitIteration } from './graph.js'
+import { COMPACT_WIDTH, NODE_WIDTH, evidenceText, roleOf, splitIteration } from './graph.js'
 
 const MARK = { added: '+', removed: '−', changed: '~', same: '' }
 
@@ -46,7 +46,7 @@ export default function ObjectNode({ data, selected }) {
               {status !== 'same' && <span className={`badge ${status}`}>{status === 'added' ? 'new' : status}</span>}
             </div>
             <div className="node-meta">
-              <span className="kind">{object.kind}</span>
+              <span className={`kind role-${roleOf(object)}`}>{roleOf(object)}</span>
               <span className="iteration" title={`iteration ${object.iteration}`}>
                 {previous && <span className="digest">v{previous} → </span>}
                 v{count}

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { evidenceText, shortName } from './graph.js'
+import { evidenceText, roleOf, shortName } from './graph.js'
 
 const MARK = { added: '+', removed: '−', changed: '~', same: '' }
 
@@ -200,7 +200,7 @@ export default function Details({ data, model, index, selection, onClose, onRevi
     <aside className="details">
       <button className="close" onClick={onClose} aria-label="Close">×</button>
       <h2>{object.id} <Status status={status} /></h2>
-      <p><span className="kind">{object.kind}</span></p>
+      <p><span className={`kind role-${roleOf(object)}`}>{roleOf(object)}</span></p>
       {item.intent && <p>{item.intent}</p>}
       <p className="muted">
         Iteration {status === 'changed' && <><code>{before.iteration}</code> → </>}<code>{object.iteration}</code>

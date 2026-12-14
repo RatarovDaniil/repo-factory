@@ -11,7 +11,7 @@ from .git_store import Repository
 from .hosted import RELEASE, workflows
 from .model import FactoryError
 from .project import apply, git
-from .proposal_state import STATE, upgrade
+from .proposal_state import STATE, refresh, upgrade
 
 ACTION = "RatarovDaniil/repo-factory"
 SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -65,7 +65,9 @@ Full reference: https://github.com/{ACTION}/blob/v{__version__}/docs/rules.md
 def template(name: str) -> dict[str, str]:
     return {
         "factory.toml": f'factory_version = "{__version__}"\n\n'
-        "# Third-party packages that operations may import.\nallowed_imports = []\n",
+        "# Third-party packages that operations may import.\nallowed_imports = []\n"
+        "# Packages that talk to other systems. Only objects with `role: outside` may import them.\n"
+        "outside_imports = []\n",
         ".gitignore": ".venv/\n__pycache__/\n.pytest_cache/\n",
         ".github/workflows/validate.yml": WORKFLOW,
         "changes/.gitkeep": "",
@@ -124,6 +126,18 @@ def upgrade_project(path: Path, *, initial: bool = False, action_ref: str = RELE
     repo = Repository(path)
     previous = repo.worktree()
     if STATE in previous:
+        if repo.run("status", "--porcelain", "--untracked-files=normal", "--", str(path.resolve())).strip():
+            raise FactoryError("commit or set aside edits before upgrading accepted source")
+        candidate = refresh(previous)
+        mode, settings = candidate["factory.toml"]
+        candidate["factory.toml"] = mode, re.sub(
+            rb'(?m)^factory_version\s*=.*$', f'factory_version = "{__version__}"'.encode(), settings, count=1)
+        for file in workflows(action_ref):
+            if file in candidate:
+                mode, text = candidate[file]
+                candidate[file] = mode, re.sub(
+                    rb"(/repo-factory@)v\d+\.\d+\.\d+", rb"\g<1>" + action_ref.encode(), text)
+        repo.write(candidate, previous)
         return
     if initial:
         source = previous

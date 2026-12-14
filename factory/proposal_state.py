@@ -14,9 +14,9 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 import yaml
 
-from .changes import OPERATIONS, Edit, State, _apply_edit, load_change, replay
+from .changes import OPERATIONS, Edit, State, _apply_edit, load_change, replay, role_problem
 from .generate import CONFTEST, derived_files, stub_files
-from .model import OBJECT_NAME, FactoryError, Field, Obj, Operation, parse_type, snake
+from .model import OBJECT_NAME, ROLES, FactoryError, Field, Obj, Operation, Setting, parse_type, snake
 from .validate import _import_problem, _imported_modules, _signature_problem
 
 STATE = ".factory/state.json"
@@ -209,20 +209,37 @@ def _check_draft(draft: Draft, *, complete: bool) -> None:
 
 
 def _app_fields(obj: Obj) -> dict:
-    return {"fields": [asdict(field) for field in obj.fields], "operations": [
+    item = {"fields": [asdict(field) for field in obj.fields], "operations": [
         {"name": operation.name, "input": list(operation.input.items()), "output": operation.output}
         for operation in obj.operations
     ], "internal": obj.internal}
+    # Recorded only when used, so objects that predate these features keep their state.
+    if obj.role != "data":
+        item["role"] = obj.role
+    if obj.unique:
+        item["unique"] = [list(names) for names in obj.unique]
+    if obj.settings:
+        item["settings"] = [asdict(setting) for setting in obj.settings]
+    return item
 
 
 def _applications(data: dict, *, labels: bool = True) -> dict[str, Obj]:
     """Application objects; `labels` keeps the full iteration as the version, otherwise only its count."""
-    applications = {
-        name: Obj(name, item["iteration"] if labels else _count(item["iteration"]), fields=[Field(**field) for field in item["fields"]],
-                  operations=[Operation(op["name"], dict(op["input"]), op["output"]) for op in item["operations"]],
-                  internal=item["internal"])
-        for name, item in data["objects"].items() if item["kind"] == APPLICATION
-    }
+    applications = {}
+    for name, item in data["objects"].items():
+        if item["kind"] != APPLICATION:
+            continue
+        role = item.get("role", "data")
+        if role not in ROLES:
+            raise FactoryError(f"{STATE} object/{name}: unknown role {role!r}")
+        applications[name] = Obj(
+            name, item["iteration"] if labels else _count(item["iteration"]),
+            fields=[Field(**field) for field in item["fields"]],
+            operations=[Operation(op["name"], dict(op["input"]), op["output"]) for op in item["operations"]],
+            internal=item["internal"], role=role,
+            unique=[list(names) for names in item.get("unique", [])],
+            settings=[Setting(**setting) for setting in item.get("settings", [])],
+        )
     for _, link in sorted(data["relationships"].items()):
         if link["kind"] == "uses" and link["source"] in applications:
             applications[link["source"]].uses.append(link["target"])
@@ -336,6 +353,21 @@ def upgrade(tree: Tree) -> Tree:
     return result
 
 
+def refresh(tree: Tree) -> Tree:
+    """Rewrite every factory-written file of an accepted snapshot with this version of the factory.
+
+    Item states and authored files stay as they are, so no iteration changes.
+    """
+    data = _read_state(tree)
+    result = dict(tree)
+    generated = _generated(data, tree)
+    for path in tree:
+        if re.fullmatch(r"objects/[^/]+/generated/.*", path) and path not in generated:
+            del result[path]
+    result.update(generated)
+    return result
+
+
 def catalog(tree: Tree) -> dict:
     data = _read_state(upgrade(tree))
     objects = {}
@@ -348,15 +380,75 @@ def catalog(tree: Tree) -> dict:
     return {"objects": objects, "relationships": relationships}
 
 
+_OUTSIDE_FIXTURE = '''
+
+class Outside:
+    """Stand-ins for the objects that talk to other systems (`role: outside`).
+
+    In a test every operation of such an object refuses to run until the test
+    gives it an answer:
+
+        outside.fake("telegram.send", 42)            # always answers 42
+        outside.fake("telegram.send", lambda text: len(text))
+        assert outside.calls == [("telegram.send", {"text": "hello"})]
+
+    The tests of the outside object itself run its real code.
+    """
+
+    def __init__(self, monkeypatch, operations):
+        self.calls = []
+        self._monkeypatch = monkeypatch
+        self._operations = operations
+        for name in operations:
+            self._replace(name, self._refuse(name))
+
+    def fake(self, name, answer=None):
+        if name not in self._operations:
+            raise KeyError(f"{name} is not an operation of an outside object: {sorted(self._operations)}")
+        parameters = self._operations[name]
+
+        def stand_in(*args, **kwargs):
+            given = dict(zip(parameters, args)) | kwargs
+            self.calls.append((name, given))
+            return answer(*args, **kwargs) if callable(answer) else answer
+
+        self._replace(name, stand_in)
+
+    def _refuse(self, name):
+        def refuse(*args, **kwargs):
+            raise AssertionError(f"{name} talks to another system; give it an answer first: outside.fake({name!r}, ...)")
+
+        return refuse
+
+    def _replace(self, name, function):
+        folder, operation = name.split(".")
+        self._monkeypatch.setattr(importlib.import_module(f"objects.{folder}"), operation, function)
+
+
+@pytest.fixture(autouse=True)
+def outside(request, monkeypatch):
+    root = Path(__file__).parent
+    manifest = json.loads((root / @@STATE@@).read_text(encoding="utf-8"))
+    operations = {}
+    for name, item in manifest["objects"].items():
+        folder = re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+        own_tests = (root / "objects" / folder / "tests") in Path(str(request.node.path)).parents
+        if item.get("role") == "outside" and not own_tests:
+            for operation in item["operations"]:
+                operations[f"{folder}.{operation['name']}"] = [parameter for parameter, _ in operation["input"]]
+    return Outside(monkeypatch, operations)
+'''
+
+
 def _ordered_conftest() -> Blob:
-    content = CONFTEST.replace("import sqlite3", "import json\nimport sqlite3").replace(
+    content = CONFTEST.replace("import sqlite3", "import importlib\nimport json\nimport re\nimport sqlite3").replace(
         '    for migration in sorted((Path(__file__).parent / "migrations").glob("*.sql")):\n'
         '        conn.executescript(migration.read_text())',
         '    root = Path(__file__).parent\n'
         f'    manifest = json.loads((root / {STATE!r}).read_text(encoding="utf-8"))\n'
         '    for migration in manifest["migrations"]:\n'
         '        conn.executescript((root / migration).read_text(encoding="utf-8"))',
-    )
+    ) + _OUTSIDE_FIXTURE.replace("@@STATE@@", repr(STATE))
     return "100644", content.encode()
 
 
@@ -487,6 +579,8 @@ def _problems(data: dict, tree: Tree, rules: dict) -> set[tuple[frozenset[str], 
     try:
         settings = tomllib.loads(tree.get("factory.toml", ("100644", b""))[1].decode("utf-8-sig"))
         third_party = set(settings.get("allowed_imports", []))
+        outside = frozenset(settings.get("outside_imports", []))
+        outside_objects = frozenset(snake(name) for name, obj in applications.items() if obj.role == "outside")
     except (ValueError, TypeError) as error:
         raise FactoryError(f"factory.toml: {error}") from error
     generated = derived_files(State(objects=applications)) if applications else {}
@@ -495,6 +589,8 @@ def _problems(data: dict, tree: Tree, rules: dict) -> set[tuple[frozenset[str], 
         for target in obj.uses:
             if target not in applications:
                 report(f"{key} uses object/{target}, which is not an existing application", key, f"object/{target}")
+            elif problem := role_problem(obj, applications[target]):
+                report(f"{key}: {problem}", key, f"object/{target}")
         if len(set(obj.uses)) != len(obj.uses):
             report(f"{key}: duplicate uses relationship", key)
         types = [(field.type, "field", field.name) for field in obj.fields]
@@ -502,9 +598,13 @@ def _problems(data: dict, tree: Tree, rules: dict) -> set[tuple[frozenset[str], 
             types.extend((type_, "input", f"{operation.name}({argument})") for argument, type_ in operation.input.items())
             types.append((operation.output, "output", f"{operation.name} output"))
         for type_, role, label in types:
-            target = parse_type(type_, role=role).target
+            parsed_type = parse_type(type_, role=role)
+            target = parsed_type.target
             if target is not None and target not in {name, *obj.uses}:
                 report(f"{key}.{label} refers to object/{target} without a uses relationship", key, f"object/{target}")
+            elif target in applications and not applications[target].stored:
+                report(f"{key}.{label}: object/{target} is a {applications[target].role} object and has no records "
+                       f"to refer to or return", key, f"object/{target}")
         authored = _authored_paths(tree, name, objects[name])
         expected = stub_files(State(objects={name: obj}))
         permitted = set(expected)
@@ -528,12 +628,12 @@ def _problems(data: dict, tree: Tree, rules: dict) -> set[tuple[frozenset[str], 
                 continue
             if path in operations:
                 op = operations[path]
-                if problem := _signature_problem(file, op.name, list(op.input)):
+                if problem := _signature_problem(file, op.name, list(op.input), obj.takes_db):
                     report(f"{path}: {problem}", key)
             package = path.split("/")[:-1]
             for node in ast.walk(parsed):
                 for module in _imported_modules(node, package):
-                    if problem := _import_problem(module, obj, snake(name), used, third_party, "tests" in package):
+                    if problem := _import_problem(module, obj, snake(name), used, third_party, "tests" in package, outside, outside_objects):
                         report(f"{path}:{node.lineno}: {problem}", key)
     return problems
 
@@ -691,7 +791,8 @@ def _transition(base: Tree, candidate: Tree, draft: Draft) -> Plan:
             allowed: set[str] = set()
             removed: set[str] = set()
             try:
-                _apply_edit(interpreter, Edit(name, _count(old["iteration"]) if old else 0, operations), statements, allowed, removed)
+                _apply_edit(interpreter, Edit(name, _count(old["iteration"]) if old else 0, operations),
+                            statements, allowed, removed, extended=True)
             except (FactoryError, TypeError, ValueError, KeyError) as error:
                 raise FactoryError(f"{key}: {error}") from error
             sql[key] = tuple(statements)

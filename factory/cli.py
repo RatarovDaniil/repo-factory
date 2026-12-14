@@ -133,11 +133,12 @@ def main(argv: list[str] | None = None) -> int:
                 upgrade_project(destination, initial=True, action_ref=args.action_ref)
             print("\n".join(result))
             return 0
-        check_version(load_settings(root))
         if args.command == "upgrade":
+            load_settings(root)
             upgrade_project(root, action_ref=args.action_ref)
-            print("Project uses item-versioned proposals")
+            print(f"Project uses item-versioned proposals and factory {__version__}")
             return 0
+        check_version(load_settings(root))
         proposal = args.command == "validate" and args.proposal
         if (root / STATE).is_file() or (root / DRAFT).is_file() or proposal:
             workflow = Workflow(root, args.accepted)

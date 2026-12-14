@@ -49,6 +49,20 @@ def update(db: sqlite3.Connection, record: Board, **changes) -> Board:
     return replace(record, **changes)
 
 
+def update_if(db: sqlite3.Connection, record: Board, **changes) -> Board | None:
+    """Like update, but only while the stored record still equals `record`.
+
+    Returns None when it was changed or deleted in the meantime; nothing is written then.
+    """
+    _check(changes)
+    assignments = ", ".join(f'"{name}" = ?' for name in changes) or "id = id"
+    unchanged = "".join(f' AND "{name}" IS ?' for name in _FIELDS)
+    values = [_to_db(value) for value in changes.values()]
+    values += [record.id, *(_to_db(getattr(record, name)) for name in _FIELDS)]
+    cur = db.execute(f"UPDATE {_TABLE} SET {assignments} WHERE id = ?{unchanged}", values)
+    return replace(record, **changes) if cur.rowcount == 1 else None
+
+
 def delete(db: sqlite3.Connection, id: int) -> None:
     db.execute(f"DELETE FROM {_TABLE} WHERE id = ?", (id,))
 

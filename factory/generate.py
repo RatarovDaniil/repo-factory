@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
 from .changes import State
-from .model import HEADER, Obj, Operation, parse_type, python_type, snake
+from .model import HEADER, Obj, Operation, parse_type, python_type, snake, type_imports
 
 PY_HEADER = f"# {HEADER}\n"
 
@@ -32,9 +34,13 @@ def derived_files(state: State) -> dict[str, str]:
     for obj in state.objects.values():
         files[f"{obj.folder}/object.yaml"] = object_yaml(obj)
         files[f"{obj.folder}/__init__.py"] = interface_py(obj)
-        files[f"{obj.folder}/generated/__init__.py"] = PY_HEADER
-        files[f"{obj.folder}/generated/model.py"] = model_py(obj)
-        files[f"{obj.folder}/generated/store.py"] = store_py(obj)
+        if obj.stored or obj.settings:
+            files[f"{obj.folder}/generated/__init__.py"] = PY_HEADER
+        if obj.stored:
+            files[f"{obj.folder}/generated/model.py"] = model_py(obj)
+            files[f"{obj.folder}/generated/store.py"] = store_py(obj)
+        if obj.settings:
+            files[f"{obj.folder}/generated/settings.py"] = settings_py(obj)
         files[f"{obj.folder}/operations/__init__.py"] = PY_HEADER
         files[f"{obj.folder}/tests/__init__.py"] = PY_HEADER
     return files
@@ -65,11 +71,21 @@ def object_yaml(obj: Obj) -> str:
         f"version: {obj.version}",
         f"uses: [{', '.join(obj.uses)}]",
     ]
+    if obj.role != "data":
+        lines.append(f"role: {obj.role}")
     if obj.internal:
         lines.append("internal: true")
     lines.append("fields:" if obj.fields else "fields: []")
     for f in obj.fields:
         lines.append(f"  - {{ name: {f.name}, type: {f.type} }}")
+    if obj.unique:
+        lines.append("unique:")
+        lines += [f"  - [{', '.join(names)}]" for names in obj.unique]
+    if obj.settings:
+        lines.append("settings:")
+        for setting in obj.settings:
+            default = "" if setting.default is None else f", default: {json.dumps(setting.default)}"
+            lines.append(f"  - {{ name: {setting.name}, type: {setting.type}{default} }}")
     lines.append("operations:" if obj.operations else "operations: []")
     for operation in obj.operations:
         inputs = ", ".join(f"{name}: {type_}" for name, type_ in operation.input.items())
@@ -85,10 +101,12 @@ def interface_py(obj: Obj) -> str:
     lines = [
         PY_HEADER.rstrip(),
         f"# Public interface of {obj.name}. Other objects import only from here.",
-        f"from .generated.model import {obj.name}",
     ]
+    if obj.stored:
+        lines.append(f"from .generated.model import {obj.name}")
     lines += [f"from .operations.{o.name} import {o.name}" for o in obj.operations]
-    exported = ", ".join(repr(name) for name in [obj.name, *(o.name for o in obj.operations)])
+    names = [obj.name] if obj.stored else []
+    exported = ", ".join(repr(name) for name in [*names, *(o.name for o in obj.operations)])
     lines += ["", f"__all__ = [{exported}]"]
     return "\n".join(lines) + "\n"
 
@@ -102,9 +120,7 @@ def _typed_fields(obj: Obj):
 
 def model_py(obj: Obj) -> str:
     typed, ordered = _typed_fields(obj)
-    lines = [PY_HEADER.rstrip(), "from dataclasses import dataclass"]
-    if any(type_.base == "date" for _, type_ in typed):
-        lines.append("from datetime import date")
+    lines = [PY_HEADER.rstrip(), "from dataclasses import dataclass", *type_imports(t for _, t in typed)]
     lines += ["", "", "@dataclass(frozen=True)", f"class {obj.name}:", "    id: int"]
     for name, type_ in ordered:
         default = " = None" if type_.optional else ""
@@ -138,6 +154,20 @@ def update(db: sqlite3.Connection, record: @@NAME@@, **changes) -> @@NAME@@:
     return replace(record, **changes)
 
 
+def update_if(db: sqlite3.Connection, record: @@NAME@@, **changes) -> @@NAME@@ | None:
+    """Like update, but only while the stored record still equals `record`.
+
+    Returns None when it was changed or deleted in the meantime; nothing is written then.
+    """
+    _check(changes)
+    assignments = ", ".join(f'"{name}" = ?' for name in changes) or "id = id"
+    unchanged = "".join(f' AND "{name}" IS ?' for name in _FIELDS)
+    values = [_to_db(value) for value in changes.values()]
+    values += [record.id, *(_to_db(getattr(record, name)) for name in _FIELDS)]
+    cur = db.execute(f"UPDATE {_TABLE} SET {assignments} WHERE id = ?{unchanged}", values)
+    return replace(record, **changes) if cur.rowcount == 1 else None
+
+
 def delete(db: sqlite3.Connection, id: int) -> None:
     db.execute(f"DELETE FROM {_TABLE} WHERE id = ?", (id,))
 
@@ -149,15 +179,32 @@ def _check(names) -> None:
 '''
 
 
+def _from_cell(type_, cell: str) -> str | None:
+    if type_.many or type_.base == "json":
+        convert = f"json.loads({cell})"
+    else:
+        convert = {
+            "date": f"date.fromisoformat({cell})",
+            "datetime": f"datetime.fromisoformat({cell})",
+            "bool": f"bool({cell})",
+        }.get(type_.base)
+    if convert and type_.optional:
+        convert = f"{convert} if {cell} is not None else None"
+    return convert
+
+
 def store_py(obj: Obj) -> str:
     typed, ordered = _typed_fields(obj)
     name, table = obj.name, snake(obj.name)
-    has_date = any(type_.base == "date" for _, type_ in typed)
+    types = [type_ for _, type_ in typed]
+    has_json = any(t.many or t.base == "json" for t in types)
+    times = sorted({t.base for t in types if t.base in ("date", "datetime") and not t.many})
     columns = ", ".join(f'"{column}"' for column in ["id", *(n for n, _ in typed)])
 
-    lines = [PY_HEADER.rstrip(), "import sqlite3", "from dataclasses import replace"]
-    if has_date:
-        lines.append("from datetime import date")
+    lines = [PY_HEADER.rstrip()]
+    if has_json:
+        lines.append("import json")
+    lines += ["import sqlite3", "from dataclasses import replace", *type_imports(types)]
     lines += [
         "",
         f"from .model import {name}",
@@ -169,15 +216,18 @@ def store_py(obj: Obj) -> str:
         "",
         "def _to_db(value):",
     ]
-    if has_date:
-        lines += ["    if isinstance(value, date):", "        return value.isoformat()"]
+    if has_json:
+        lines += [
+            "    if isinstance(value, (list, dict)):",
+            '        return json.dumps(value, separators=(",", ":"), sort_keys=True)',
+        ]
+    if times:
+        kinds = times[0] if len(times) == 1 else f"({', '.join(times)})"
+        lines += [f"    if isinstance(value, {kinds}):", "        return value.isoformat()"]
     lines += ["    return value", "", "", f"def _from_row(row) -> {name}:", f"    return {name}(", "        id=row[0],"]
     for index, (field_name, type_) in enumerate(typed, start=1):
         cell = f"row[{index}]"
-        convert = {"date": f"date.fromisoformat({cell})", "bool": f"bool({cell})"}.get(type_.base)
-        if convert and type_.optional:
-            convert = f"{convert} if {cell} is not None else None"
-        lines.append(f"        {field_name}={convert or cell},")
+        lines.append(f"        {field_name}={_from_cell(type_, cell) or cell},")
     lines += ["    )", "", ""]
 
     if ordered:
@@ -203,11 +253,65 @@ def store_py(obj: Obj) -> str:
     return "\n".join(lines) + "\n" + _STORE_STATIC.replace("@@NAME@@", name)
 
 
+# ---------------------------------------------------------------- settings
+
+_SETTINGS_STATIC = '''
+
+def _read(name: str, kind: str, default):
+    variable = _PREFIX + name.upper()
+    raw = os.environ.get(variable)
+    if raw is None:
+        if default is None:
+            raise RuntimeError(f"setting {variable} is not set and has no default")
+        return default
+    try:
+        if kind.startswith("list("):
+            return [_convert(item.strip(), kind[5:-1]) for item in raw.split(",") if item.strip()]
+        return _convert(raw, kind)
+    except ValueError:
+        raise RuntimeError(f"setting {variable}={raw!r} is not a valid {kind}") from None
+
+
+def _convert(raw: str, kind: str):
+    if kind == "int":
+        return int(raw)
+    if kind == "float":
+        return float(raw)
+    if kind == "bool":
+        if raw.lower() not in ("true", "false", "1", "0"):
+            raise ValueError(raw)
+        return raw.lower() in ("true", "1")
+    if kind.startswith("one_of(") and raw not in kind[7:-1].split(","):
+        raise ValueError(raw)
+    return raw
+'''
+
+
+def settings_py(obj: Obj) -> str:
+    """Declared settings of an object: the declared default, or an environment variable."""
+    prefix = snake(obj.name).upper() + "_"
+    typed = [(setting, parse_type(setting.type, role="setting")) for setting in obj.settings]
+    lines = [PY_HEADER.rstrip(), "import os", "from dataclasses import dataclass"]
+    lines += type_imports(type_ for _, type_ in typed)
+    lines += ["", f"_PREFIX = {prefix!r}", "", "", "@dataclass(frozen=True)", "class Settings:"]
+    lines += [f"    {setting.name}: {python_type(type_, obj.name)}" for setting, type_ in typed]
+    lines += [
+        "",
+        "",
+        "def settings() -> Settings:",
+        f'    """Current values. The environment variable {prefix}<NAME> overrides a default."""',
+        "    return Settings(",
+    ]
+    lines += [f"        {s.name}=_read({s.name!r}, {s.type!r}, {s.default!r})," for s, _ in typed]
+    lines.append("    )")
+    return "\n".join(lines) + "\n" + _SETTINGS_STATIC
+
+
 # ---------------------------------------------------------------- stubs
 
 
 def signature(obj: Obj, operation: Operation) -> str:
-    params = ["db: sqlite3.Connection"]
+    params = ["db: sqlite3.Connection"] if obj.takes_db else []
     required, optional = [], []
     for input_name, type_text in operation.input.items():
         type_ = parse_type(type_text, role="input")
@@ -224,17 +328,22 @@ def operation_stub(obj: Obj, operation: Operation, note: str) -> str:
     types = [parse_type(t, role="input") for t in operation.input.values()]
     types.append(parse_type(operation.output, role="output"))
     others = sorted({snake(t.target) for t in types if t.base == "object" and t.target != obj.name})
-    lines = ["import sqlite3"]
-    if any(t.base == "date" for t in types):
-        lines.append("from datetime import date")
-    lines.append("")
+    blocks = [(["import sqlite3"] if obj.takes_db else []) + type_imports(types)]
     if others:
-        lines += [f"from objects import {', '.join(others)}", ""]
+        blocks.append([f"from objects import {', '.join(others)}"])
+    local = []
+    if obj.stored:
+        local += ["from ..generated import store", f"from ..generated.model import {obj.name}"]
+    if obj.settings:
+        local.append("from ..generated.settings import settings")
+    blocks.append(local)
+    lines = []
+    for block in blocks:
+        if block:
+            lines += [*block, ""]
+    if lines:
+        lines.append("")
     lines += [
-        "from ..generated import store",
-        f"from ..generated.model import {obj.name}",
-        "",
-        "",
         signature(obj, operation),
         f'    """{note}"""' if note else '    """TODO: describe."""',
         f'    raise NotImplementedError("{obj.name}.{operation.name} is not implemented yet")',
@@ -244,8 +353,9 @@ def operation_stub(obj: Obj, operation: Operation, note: str) -> str:
 
 def test_stub(obj: Obj, operation: Operation) -> str:
     folder = snake(obj.name)
+    fixture = "db" if obj.takes_db else ""
     return (
         f"from objects import {folder}\n\n\n"
-        f"def test_{operation.name}(db):\n"
+        f"def test_{operation.name}({fixture}):\n"
         f'    raise NotImplementedError("write the tests for {folder}.{operation.name}")\n'
     )

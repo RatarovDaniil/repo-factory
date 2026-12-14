@@ -7,21 +7,27 @@ change file in order, starting from an empty project.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+from datetime import date, datetime
 
 from .model import (
     HEADER,
     OBJECT_NAME,
     RESERVED_NAMES,
     SNAKE_NAME,
+    MAY_USE,
+    ROLES,
     FactoryError,
     Field,
     Obj,
     Operation,
+    Setting,
+    Type,
     parse_type,
     snake,
     sql_type,
@@ -41,7 +47,14 @@ OPERATIONS = (
     "add_uses",
     "remove_uses",
     "change_internal",
+    "add_unique",
+    "remove_unique",
+    "add_setting",
+    "change_setting",
+    "remove_setting",
 )
+# Declared only in the proposal format; numbered change files predate them.
+EXTENDED = {"add_unique", "remove_unique", "add_setting", "change_setting", "remove_setting"}
 
 
 @dataclass
@@ -237,7 +250,49 @@ def _inputs(raw, op: str) -> dict[str, str]:
     return result
 
 
-def _apply_edit(state: State, edit: Edit, sql: list[str], hand: set[str], removed: set[str]) -> None:
+def _field_names(args, op: str, obj: Obj) -> list[str]:
+    names = [args] if isinstance(args, str) else args
+    if not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names):
+        raise FactoryError(f"{op} needs a field name or a list of them, e.g. `{op}: [board, title]`")
+    if len(set(names)) != len(names):
+        raise FactoryError(f"{op}: a field is listed twice")
+    for name in names:
+        existing = obj.field(name)
+        if existing is None:
+            raise FactoryError(f"{op}: there is no field {name!r}")
+        type_ = parse_type(existing.type, role="field")
+        if type_.many or type_.base == "json":
+            raise FactoryError(f"{op}: {name} is a list or json field and cannot be part of a unique set")
+    return names
+
+
+def _check_value(type_: Type, value, what: str) -> None:
+    """A default written in a declaration must fit its type."""
+    def fits(base: str, item) -> bool:
+        if base == "choice":
+            return item in type_.choices
+        if base in ("date", "datetime"):
+            try:
+                (date if base == "date" else datetime).fromisoformat(str(item))
+            except ValueError:
+                return False
+            return True
+        expected = {"string": str, "int": int, "float": (int, float), "bool": bool, "json": dict}.get(base)
+        if expected is None or (isinstance(item, bool) and base in ("int", "float")):
+            return False
+        return isinstance(item, expected)
+
+    if type_.many:
+        good = isinstance(value, list) and all(fits(type_.base, item) for item in value)
+    else:
+        good = fits(type_.base, value)
+    if not good:
+        raise FactoryError(f"{what}: default {value!r} does not fit its type")
+
+
+def _apply_edit(
+    state: State, edit: Edit, sql: list[str], hand: set[str], removed: set[str], *, extended: bool = False
+) -> None:
     obj = state.objects.get(edit.object)
     current = obj.version if obj else 0
     op_names = [name for name, _ in edit.ops]
@@ -256,12 +311,18 @@ def _apply_edit(state: State, edit: Edit, sql: list[str], hand: set[str], remove
     alters: list[str] = []
     for op, args in edit.ops:
         if op == "add_object":
-            _args(op, args)
+            role = _args(op, args, optional=("role",)).get("role", "data")
+            if role not in ROLES:
+                raise FactoryError(f"add_object: role must be one of {', '.join(ROLES)}")
             if not OBJECT_NAME.match(edit.object):
                 raise FactoryError("object names must be PascalCase")
-            obj = state.objects[edit.object] = Obj(edit.object)
+            if role != "data" and not extended:
+                raise FactoryError("object roles need the proposal format; run `factory upgrade`")
+            obj = state.objects[edit.object] = Obj(edit.object, role=role)
             created = True
             continue
+        if op in EXTENDED and not extended:
+            raise FactoryError(f"{op} needs the proposal format; run `factory upgrade`")
 
         folder, table = obj.folder, snake(obj.name)
 
@@ -272,7 +333,8 @@ def _apply_edit(state: State, edit: Edit, sql: list[str], hand: set[str], remove
             del state.objects[edit.object]
             state.removed_objects.add(edit.object)
             removed.add(folder + "/")
-            sql.append(f'DROP TABLE "{table}";')
+            if obj.stored:
+                sql.append(f'DROP TABLE "{table}";')
             return
 
         if op == "add_uses":
@@ -290,10 +352,14 @@ def _apply_edit(state: State, edit: Edit, sql: list[str], hand: set[str], remove
         elif op == "add_field":
             args = _args(op, args, required=("name", "type"), optional=("default",))
             name = _name(args["name"], "field")
+            if not obj.stored:
+                raise FactoryError(f"a {obj.role} object stores nothing and cannot have fields")
             if obj.field(name):
                 raise FactoryError(f"field {name} already exists")
             type_ = parse_type(args["type"], role="field")
             new = Field(name, str(args["type"]).replace(" ", ""))
+            if args.get("default") is not None:
+                _check_value(type_, args["default"], f"field {name}")
             if not created:
                 if type_.base == "ref" and not type_.optional:
                     raise FactoryError(
@@ -315,6 +381,8 @@ def _apply_edit(state: State, edit: Edit, sql: list[str], hand: set[str], remove
                 raise FactoryError(f"remove_field: there is no field {args['name']!r}")
             if args.get("drops_data") is not True:
                 raise FactoryError("remove_field deletes data; confirm with `drops_data: true`")
+            if any(existing.name in names for names in obj.unique):
+                raise FactoryError(f"remove_field: {existing.name} is part of a unique set; remove_unique first")
             obj.fields.remove(existing)
             if not created:
                 if parse_type(existing.type, role="field").base == "ref":
@@ -365,13 +433,59 @@ def _apply_edit(state: State, edit: Edit, sql: list[str], hand: set[str], remove
             state.removed_operations.add((obj.name, operation.name))
             hand.update(_operation_paths(folder, operation.name))
 
+        elif op == "add_unique":
+            names = _field_names(args, op, obj)
+            if sorted(names) in [sorted(existing) for existing in obj.unique]:
+                raise FactoryError(f"add_unique: {names} is already unique")
+            obj.unique.append(names)
+            if not created:
+                alters.append(_unique_index(table, names))
+
+        elif op == "remove_unique":
+            names = [args] if isinstance(args, str) else args
+            match = next((existing for existing in obj.unique if isinstance(names, list) and sorted(existing) == sorted(names)), None)
+            if match is None:
+                raise FactoryError(f"remove_unique: {names!r} is not a unique set of {obj.name}")
+            obj.unique.remove(match)
+            alters.append(f'DROP INDEX "{_index_name(table, match)}";')
+
+        elif op == "add_setting":
+            args = _args(op, args, required=("name", "type"), optional=("default",))
+            name = _name(args["name"], "setting")
+            if obj.setting(name):
+                raise FactoryError(f"setting {name} already exists")
+            type_ = parse_type(args["type"], role="setting")
+            if type_.optional or type_.base in ("json", "date", "datetime"):
+                raise FactoryError(f"setting {name}: use string, int, float, bool, one_of(...) or a list of them")
+            if args.get("default") is not None:
+                _check_value(type_, args["default"], f"setting {name}")
+            obj.settings.append(Setting(name, str(args["type"]).replace(" ", ""), args.get("default")))
+
+        elif op == "change_setting":
+            args = _args(op, args, required=("name", "default"))
+            setting = obj.setting(args["name"])
+            if not setting:
+                raise FactoryError(f"change_setting: there is no setting {args['name']!r}")
+            if args["default"] is not None:
+                _check_value(parse_type(setting.type, role="setting"), args["default"], f"setting {setting.name}")
+            setting.default = args["default"]
+
+        elif op == "remove_setting":
+            args = _args(op, args, required=("name",))
+            setting = obj.setting(args["name"])
+            if not setting:
+                raise FactoryError(f"remove_setting: there is no setting {args['name']!r}")
+            obj.settings.remove(setting)
+
         elif op == "change_internal":
             _note(_args(op, args, required=("note",)), op)
             obj.internal = True
             hand.update({f"{folder}/internal.py", f"{folder}/tests/internal_test.py"})
 
     if created:
-        sql.extend(_create_table(obj, snake(obj.name)))
+        if obj.stored:
+            sql.extend(_create_table(obj, snake(obj.name)))
+            sql.extend(_unique_index(snake(obj.name), names) for names in obj.unique)
     else:
         sql.extend(alters)
     obj.version = current + 1
@@ -386,6 +500,8 @@ def _check_consistency(objects: dict[str, Obj]) -> None:
         for used in obj.uses:
             if used not in objects:
                 raise FactoryError(f"{obj.name} uses {used}, which does not exist")
+            if problem := role_problem(obj, objects[used]):
+                raise FactoryError(problem)
         known = {obj.name, *obj.uses}
 
         def check(type_text: str, role: str, where: str):
@@ -407,7 +523,28 @@ def _check_consistency(objects: dict[str, Obj]) -> None:
 # ---------------------------------------------------------------- SQL
 
 
+def role_problem(obj: Obj, used: Obj) -> str | None:
+    """Why `obj` may not use `used`, judged by their roles."""
+    if used.role in MAY_USE[obj.role]:
+        return None
+    return (
+        f"{obj.name} is a {obj.role} object and may only use "
+        f"{', '.join(sorted(MAY_USE[obj.role]))} objects; {used.name} is a {used.role} object"
+    )
+
+
+def _index_name(table: str, names: list[str]) -> str:
+    return f"{table}__{'__'.join(names)}__unique"
+
+
+def _unique_index(table: str, names: list[str]) -> str:
+    columns = ", ".join(f'"{name}"' for name in names)
+    return f'CREATE UNIQUE INDEX "{_index_name(table, names)}" ON "{table}" ({columns});'
+
+
 def _literal(value) -> str:
+    if isinstance(value, (list, dict)):
+        return "'" + json.dumps(value, separators=(",", ":"), sort_keys=True).replace("'", "''") + "'"
     if isinstance(value, bool):
         return "1" if value else "0"
     if isinstance(value, (int, float)):
@@ -422,6 +559,9 @@ def _column(field_: Field, default=None) -> str:
         parts.append("NOT NULL")
     if default is not None:
         parts.append(f"DEFAULT {_literal(default)}")
+    if type_.base == "choice":
+        values = ", ".join(_literal(value) for value in type_.choices)
+        parts.append(f'CHECK ("{field_.name}" IN ({values}))')
     if type_.base == "ref":
         parts.append(f'REFERENCES "{snake(type_.target)}"("id")')
     return " ".join(parts)
@@ -442,6 +582,7 @@ def _rebuild_table(obj: Obj) -> list[str]:
         f'INSERT INTO "{table}__new" ({columns}) SELECT {columns} FROM "{table}";',
         f'DROP TABLE "{table}";',
         f'ALTER TABLE "{table}__new" RENAME TO "{table}";',
+        *(_unique_index(table, names) for names in obj.unique),
         "PRAGMA foreign_keys = ON;",
     ]
 

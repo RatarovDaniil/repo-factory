@@ -20,11 +20,25 @@ export function splitIteration(iteration) {
   return { count, digest }
 }
 
+// What the card calls an object: its role for application objects, otherwise its kind.
+export function roleOf(object) {
+  return object.kind === 'application' ? object.role ?? 'data' : object.kind
+}
+
 function plainRows(object) {
   if (!object) return { fields: [], operations: [] }
   if (object.kind === 'application') {
+    const unique = new Set((object.unique ?? []).filter((names) => names.length === 1).flat())
+    const together = (object.unique ?? []).filter((names) => names.length > 1)
     return {
-      fields: object.fields.map((field) => ({ name: field.name, detail: field.type })),
+      fields: [
+        ...object.fields.map((field) => ({ name: field.name, detail: field.type + (unique.has(field.name) ? ', unique' : '') })),
+        ...together.map((names) => ({ name: names.join(' + '), detail: 'unique together' })),
+        ...(object.settings ?? []).map((setting) => ({
+          name: `setting ${setting.name}`,
+          detail: setting.type + (setting.default == null ? '' : ` = ${JSON.stringify(setting.default)}`),
+        })),
+      ],
       operations: object.operations.map((operation) => {
         const input = Array.isArray(operation.input) ? Object.fromEntries(operation.input) : operation.input
         return { name: operation.name, detail: `(${Object.keys(input).join(', ')}) → ${operation.output}`, input }

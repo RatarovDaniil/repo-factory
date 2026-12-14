@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .changes import CHANGE_FILE, State
-from .model import FactoryError, Obj, snake
+from .model import OUTSIDE_MODULES, FactoryError, Obj, snake
 from .project import Settings, build, changed_paths, check_version, find_base, load_settings, stray_files
 
 DERIVED_LOCATION = re.compile(
@@ -131,7 +131,7 @@ def _check_structure(root: Path, state: State) -> Check:
     return check
 
 
-def _signature_problem(path: Path, name: str, inputs: list[str]) -> str | None:
+def _signature_problem(path: Path, name: str, inputs: list[str], db: bool = True) -> str | None:
     try:
         tree = ast.parse(path.read_text())
     except SyntaxError as error:
@@ -141,8 +141,10 @@ def _signature_problem(path: Path, name: str, inputs: list[str]) -> str | None:
         return f"must define a function called `{name}`"
     args = function.args
     actual = [a.arg for a in [*args.posonlyargs, *args.args]]
-    if args.vararg or args.kwarg or args.kwonlyargs or sorted(actual[1:]) != sorted(inputs) or actual[:1] != ["db"]:
-        wanted = ", ".join(["db", *inputs])
+    first = ["db"] if db else []
+    rest = actual[len(first):]
+    if args.vararg or args.kwarg or args.kwonlyargs or sorted(rest) != sorted(inputs) or actual[:len(first)] != first:
+        wanted = ", ".join([*first, *inputs])
         return f"`{name}` must take exactly ({wanted}) as object.yaml says, but takes ({', '.join(actual)})"
     return None
 
@@ -193,7 +195,10 @@ def _imported_modules(node: ast.AST, package: list[str]) -> list[str]:
     return [module]
 
 
-def _import_problem(module: str, obj: Obj, own: str, used: dict, third_party: set, is_test: bool) -> str | None:
+def _import_problem(
+    module: str, obj: Obj, own: str, used: dict, third_party: set, is_test: bool,
+    outside: frozenset = frozenset(), outside_objects: frozenset = frozenset(),
+) -> str | None:
     parts = module.split(".")
     if parts[0] == "objects":
         if len(parts) == 1:
@@ -206,6 +211,11 @@ def _import_problem(module: str, obj: Obj, own: str, used: dict, third_party: se
                 f"imports object `{target}`, but {obj.name} does not use it; "
                 f"declare it with `- add_uses: ...` in a change file"
             )
+        if len(parts) > 2 and target in outside_objects:
+            return (
+                f"imports from inside `{target}`, which talks to another system; write "
+                f"`from objects import {target}` and call `{target}.{parts[2]}(...)`, so tests can replace it"
+            )
         if len(parts) > 2 and parts[2] in ("generated", "operations", "internal", "tests"):
             return (
                 f"reaches inside `{target}`; other objects are used only through their "
@@ -214,7 +224,13 @@ def _import_problem(module: str, obj: Obj, own: str, used: dict, third_party: se
         return None
     if not parts[0]:
         return "imports from outside objects/"
-    if parts[0] in sys.stdlib_module_names or parts[0] in third_party or (is_test and parts[0] == "pytest"):
+    reaches_out = parts[0] in OUTSIDE_MODULES or parts[0] in outside
+    if reaches_out and obj.role != "outside":
+        return (
+            f"imports `{parts[0]}`, which talks to another system; only an object with "
+            f"`role: outside` may do that, and {obj.name} is a {obj.role} object"
+        )
+    if reaches_out or parts[0] in sys.stdlib_module_names or parts[0] in third_party or (is_test and parts[0] == "pytest"):
         return None
     return f"imports `{parts[0]}`, which is not in `allowed_imports` in factory.toml"
 

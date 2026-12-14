@@ -40,6 +40,40 @@ paths. Relationship definitions constrain endpoint kinds and can limit how
 many links are allowed. An item's authored files stay under its own
 `objects/<object>/` directory.
 
+A filled-in declaration:
+
+```yaml
+id: add-incident-37eb5fab2c2940c6ac76cfe79e8300f2
+base: a20c5ff0c1b9e7d1f3a4b5c6d7e8f90123456789
+purpose: Track an overload incident from the first alert to its outcome.
+objects:
+  Incident:
+    iteration: null                 # null: the object is new
+    intent: Create Incident with its key and state.
+    operations:
+    - add_object: {}
+    - add_field: { name: incident_key, type: string }
+    - add_field: { name: state, type: "one_of(queued,frozen,terminal)" }
+    - add_unique: incident_key
+    - add_operation:
+        name: open
+        input: { incident_key: string, at: datetime }
+        output: Incident
+        note: creates the incident once and returns it
+  Breaker:
+    iteration: 1-b4b168bff8e23f64   # the iteration this edit starts from
+    intent: Open an incident when an alert arrives.
+    operations:
+    - add_uses: Incident
+    - change_operation: { name: receive, note: opens the incident first }
+relationships:
+  breaker-uses-incident:            # any id; `<source>-uses-<target>` reads well
+    iteration: null
+    intent: Breaker opens incidents.
+    value: { kind: uses, source: Breaker, target: Incident, attributes: {} }
+requires: {}
+```
+
 ## Working with proposals locally
 
 | Command | Use |
@@ -55,7 +89,7 @@ many links are allowed. An item's authored files stay under its own
 | `factory checkout REF DEST` | Open an accepted or pending snapshot in a separate directory. |
 | `factory take REV [--item KEY ...]` | Bring a whole proposal or selected items into the current private working copy. |
 | `factory accept REV` | From a separate branch or detached checkout, publish an approved revision after checking the latest accepted item iterations and pins. |
-| `factory upgrade` | Import a legacy project into the item-versioned format. |
+| `factory upgrade` | Import a legacy project into the item-versioned format, or bring a project to this factory version: it rewrites the generated files and the version pins. Commit the result to the accepted branch. |
 
 Add `--remote origin` to `proposals`, `catalog`, `inspect`, `checkout`, `take`,
 or `new-change` to use the published branch and proposal records. Use that remote
@@ -124,7 +158,7 @@ change:                       # objects edited, with their current version
 
 | Operation | Arguments | Effect |
 |---|---|---|
-| `add_object` | `{}` | Creates the object. Use it first, on a new item with `iteration: null` (`Name@0` in a legacy change). |
+| `add_object` | `{ role? }` | Creates the object. Use it first, on a new item with `iteration: null` (`Name@0` in a legacy change). `role` is `data` (the default), `rules`, `flow` or `outside`; see [Roles](#roles). |
 | `remove_object` | `{ drops_data: true }` | Deletes the object, its code and its table. |
 | `add_field` | `{ name, type, default? }` | Adds a field. On an existing object the type must be optional or have a `default`. |
 | `remove_field` | `{ name, drops_data: true }` | Removes a field and its data. |
@@ -134,6 +168,13 @@ change:                       # objects edited, with their current version
 | `add_uses` | `ObjectName` | Allows this object to import and refer to another. Declare the matching `uses` relationship in the proposal. |
 | `remove_uses` | `ObjectName` | Withdraws that access. Declare removal of the matching `uses` relationship in the proposal. |
 | `change_internal` | `{ note }` | Allows `internal.py` and `tests/internal_test.py` to change. |
+| `add_unique` | `field` or `[field, ...]` | No two records may share these values. The database refuses the second one. |
+| `remove_unique` | `field` or `[field, ...]` | Withdraws that rule. Needed before one of its fields can be removed. |
+| `add_setting` | `{ name, type, default? }` | Declares a value the object's code reads at run time. |
+| `change_setting` | `{ name, default }` | Changes the declared default. |
+| `remove_setting` | `{ name }` | Removes the setting. |
+
+The last five rows and `role` exist only in the proposal format.
 
 `note` says in words what the behaviour is. The precise definition is the
 operation's code and tests.
@@ -143,12 +184,76 @@ operation's code and tests.
 | Type | Where | Python | Database |
 |---|---|---|---|
 | `string`, `int`, `float`, `bool`, `date` | anywhere | `str`, `int`, `float`, `bool`, `date` | `TEXT`, `INTEGER`, `REAL`, `INTEGER`, `TEXT` |
+| `datetime` | anywhere | `datetime` | `TEXT` (ISO 8601) |
+| `one_of(open,closed)` | anywhere | `Literal['open', 'closed']` | `TEXT` with a `CHECK` that refuses any other value |
+| `list(T)`, T one of `string`, `int`, `float`, `bool` | anywhere | `list[T]` | `TEXT` holding JSON |
+| `json` | anywhere | `dict` | `TEXT` holding JSON |
 | `ref(Board)` | anywhere | `int` | `INTEGER REFERENCES board(id)` |
 | `optional(T)` | anywhere | `T \| None` | nullable |
 | `id` | inputs and outputs | `int` | |
 | `Board`, `list(Board)`, `none` | outputs | the data class, a list of it, `None` | |
 
 Every object has an `id` field automatically.
+
+The values of a `one_of` field cannot be changed in place yet; remove the field
+and add it again.
+
+## Roles
+
+An object's role says what it is for. It is chosen once, in `add_object`.
+
+| Role | Stores records | Operations receive `db` | May use | For |
+|---|---|---|---|---|
+| `data` (default) | yes: a table, a data class and a `store` module | yes | any role | things that are remembered, e.g. `Incident` |
+| `rules` | no | no | `rules` | plain functions of their inputs, e.g. "is the pool at its ceiling" |
+| `flow` | no | yes | any role | the order of steps across objects, e.g. "cancel the job, then record it" |
+| `outside` | no | no | `rules` | the one place that talks to another system, e.g. `Telegram` |
+
+Only an `outside` object may import modules that reach another system: the
+standard-library ones (`urllib`, `http`, `socket`, `ssl`, `smtplib`, `ftplib`,
+`poplib`, `imaplib`, `telnetlib`, `xmlrpc`, `subprocess`, `webbrowser`) and the
+packages listed under `outside_imports` in `factory.toml`. Other objects reach
+that system by using the outside object, so the dependency is a declared `uses`
+relationship and shows in the catalog.
+
+In tests every operation of an outside object refuses to run until the test
+gives it an answer with the `outside` fixture:
+
+```python
+def test_receive_tells_telegram(db, outside):
+    outside.fake("telegram.send", 7)                 # a value, or a function of the inputs
+    assert breaker.receive(db, "inc-1", AT) == 7
+    assert outside.calls == [("telegram.send", {"text": "incident inc-1 opened"})]
+```
+
+For that to work, callers write `from objects import telegram` and call
+`telegram.send(...)`; `from objects.telegram import send` is refused. The tests
+of the outside object itself run its real code and replace the library it calls.
+
+## Unique sets and conflicting writes
+
+`add_unique: incident_key` makes the database refuse a second record with the
+same value, even when two requests arrive at the same moment. Create-once is then:
+
+```python
+try:
+    return store.insert(db, incident_key=key, state="queued")
+except sqlite3.IntegrityError:
+    return store.find(db, incident_key=key)[0]
+```
+
+`store.update_if(db, record, **changes)` writes only while the stored record
+still equals `record`. It returns the updated record, or `None` when someone
+else changed or deleted it in the meantime.
+
+## Settings
+
+`add_setting: { name: expected_replicas, type: int, default: 4 }` on `Pool`
+generates `generated/settings.py`. Code reads `settings().expected_replicas`.
+The environment variable `POOL_EXPECTED_REPLICAS` overrides the default; a
+setting without a default must be set that way. Types are `string`, `int`,
+`float`, `bool`, `one_of(...)` and lists of them (comma-separated in the
+environment).
 
 ## Using another object
 
@@ -172,7 +277,7 @@ edit until the proposal declares the edits to Sticker too.
 ## Storage
 
 The application kind generates plain SQL migrations and a `store` module per
-object for SQLite. Operations receive the connection as their first argument, `db`.
+object for SQLite. Operations of `data` and `flow` objects receive the connection as their first argument, `db`.
 
 ## GitHub review and apply
 
