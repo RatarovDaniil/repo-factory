@@ -75,7 +75,8 @@ def test_manual_operations_have_distinct_approval_environments():
         assert "github.ref_protected" in job["if"]
         checkout, factory = job["steps"][0], job["steps"][-1]
         assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
-        assert checkout["with"]["token"] == "${{ secrets.FACTORY_WRITE_TOKEN }}"
+        assert checkout["with"]["token"] == "${{ secrets.FACTORY_WRITE_TOKEN || github.token }}"
+        assert job["permissions"] == {"contents": "write"}
         assert factory["with"]["operation"] == {"review": "${{ inputs.operation }}", "apply": "accept"}[name]
         assert factory["with"]["revision"] == "${{ inputs.revision }}"
     assert "inputs.operation == 'submit'" in jobs["review"]["if"]

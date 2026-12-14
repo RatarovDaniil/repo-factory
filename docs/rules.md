@@ -212,7 +212,10 @@ publishing.
    bypass of the environment rules. Verify that your repository's GitHub plan
    supports these protections.
 3. Give each environment an environment secret named `FACTORY_WRITE_TOKEN` with
-   repository Contents write access and a dedicated identity. Use GitHub branch
+   repository Contents write access and a dedicated identity. Without that secret
+   the jobs use the workflow's own GitHub token; this works only while the
+   branch rules still let that token push, so it suits trials, not a branch
+   closed to every other writer. Use GitHub branch
    rulesets to restrict creation, updates and deletion of
    `factory/proposals/`, `factory/submissions/`, `factory/reviews/`, and
    `factory/applied/` branches, including any nested names. Allow the review
