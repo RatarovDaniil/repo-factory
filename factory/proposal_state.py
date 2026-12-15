@@ -29,6 +29,9 @@ SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 # An iteration reads "<count>-<digest>": the count is for people, the digest is what gets compared.
 ITERATION = re.compile(r"([1-9][0-9]*)-([0-9a-f]{16})")
 ARCHIVE = "changes/{id}.yaml"
+# Files that compare a port with the code it came from. Any proposal may change them;
+# they belong to no object and the project's own tests do not collect them.
+FREE = ("equivalence/",)
 MODES = {"100644", "100755"}
 DEFAULT_RULES = {"objects": {APPLICATION: {}}, "relationships": {"uses": {
     "source": [APPLICATION], "target": [APPLICATION],
@@ -448,6 +451,8 @@ def _ordered_conftest() -> Blob:
         f'    manifest = json.loads((root / {STATE!r}).read_text(encoding="utf-8"))\n'
         '    for migration in manifest["migrations"]:\n'
         '        conn.executescript((root / migration).read_text(encoding="utf-8"))',
+    ).replace("import pytest\n", "import pytest\n\ncollect_ignore = "
+              f"{[prefix.rstrip('/') for prefix in FREE]!r}\n", 1
     ) + _OUTSIDE_FIXTURE.replace("@@STATE@@", repr(STATE))
     return "100644", content.encode()
 
@@ -820,6 +825,10 @@ def _transition(base: Tree, candidate: Tree, draft: Draft) -> Plan:
     for name, obj in _applications(data).items():
         if name in check_uses and set(obj.uses) != check_uses[name]:
             raise FactoryError(f"object/{name}: add_uses and remove_uses require matching typed uses relationship edits")
+
+    free = {path: candidate.get(path) for path in _different(base, candidate) if path.startswith(FREE)}
+    allowed_paths.update(free)
+    handwritten.update(free)
 
     result = _with_patch(target, handwritten)
     for name, edit in draft["objects"].items():

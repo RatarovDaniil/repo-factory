@@ -8,7 +8,7 @@ with the actual files and generated results.
 ## Install
 
 ```sh
-python -m pip install git+https://github.com/RatarovDaniil/repo-factory.git@v0.3.0
+python -m pip install git+https://github.com/RatarovDaniil/repo-factory.git@v0.3.1
 ```
 
 Create a project with `factory new-repo my-project`, or run `factory upgrade` in
@@ -45,6 +45,10 @@ validates its exact commit. The protected review workflow records decisions
 on that commit and the separate apply operation checks the current item
 iterations and pins before publishing. See the [GitHub setup and command
 reference](docs/rules.md) for permissions and local use.
+
+To move existing code into a project, follow [Porting existing code](docs/porting.md):
+it sorts code into object roles by a fixed table and proves the result with a
+side-by-side check against the original.
 
 The [Sticker Board project](examples/sticker-board) shows an accepted project
 with Python operations and SQLite migrations.

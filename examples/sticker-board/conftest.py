@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+collect_ignore = ['equivalence']
+
 
 @pytest.fixture
 def db():

@@ -345,10 +345,16 @@ def operation_stub(obj: Obj, operation: Operation, note: str) -> str:
         lines.append("")
     lines += [
         signature(obj, operation),
-        f'    """{note}"""' if note else '    """TODO: describe."""',
+        f'    """{_docstring(note)}"""' if note else '    """TODO: describe."""',
         f'    raise NotImplementedError("{obj.name}.{operation.name} is not implemented yet")',
     ]
     return "\n".join(lines) + "\n"
+
+
+def _docstring(note: str) -> str:
+    """The note as the body of a triple-quoted string, whatever characters it holds."""
+    text = note.replace("\\", "\\\\").replace('"""', "'''")
+    return text + " " if text.endswith('"') else text
 
 
 def test_stub(obj: Obj, operation: Operation) -> str:

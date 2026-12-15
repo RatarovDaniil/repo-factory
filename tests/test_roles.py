@@ -306,3 +306,27 @@ def test_refresh_rewrites_generated_files_and_keeps_every_iteration():
         proposals.validate_snapshot(older)
     assert proposals.refresh(older) == tree
     assert proposals.catalog(proposals.refresh(older)) == proposals.catalog(tree)
+
+
+def test_a_note_with_quotes_still_gives_a_valid_stub():
+    base = proposals.upgrade({})
+    note = 'returns the ids under "jobs"'
+    draft = _draft("quoted", Widget=(None, [
+        {"add_object": {"role": "rules"}},
+        {"add_operation": {"name": "pick", "output": "none", "note": note}},
+        {"add_operation": {"name": "show", "output": "none", "note": 'says """ and a back\\slash'}},
+    ]))
+    tree = proposals.prepare(base, base, draft).tree
+    for name in ("pick", "show"):
+        compile(tree[f"objects/widget/operations/{name}.py"][1].decode(), name, "exec")
+    assert note in tree["objects/widget/operations/pick.py"][1].decode()
+
+
+def test_equivalence_files_ride_along_with_any_proposal_and_stay_out_of_the_tests():
+    base, draft, candidate = _project()
+    harness = {"equivalence/run.py": _blob("print('compare')\n"), "equivalence/test_scenarios.py": _blob("assert False\n")}
+    plan = proposals.validate(base, proposals.prepare(base, {**candidate, **harness}, draft).tree, draft)
+    assert plan.tree["equivalence/run.py"] == harness["equivalence/run.py"]
+    assert "collect_ignore = ['equivalence']" in plan.tree["conftest.py"][1].decode()
+    with pytest.raises(FactoryError, match="changed outside the declaration"):
+        proposals.prepare(base, {**candidate, "tools/run.py": _blob("print('x')\n")}, draft)
