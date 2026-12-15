@@ -79,7 +79,7 @@ requires: {}
 | Command | Use |
 |---|---|
 | `factory new-change NAME [--base REF] [--replace REV]` | Start from accepted state, choose a specific base, or replace a submitted proposal, optionally from a fresh base. |
-| `factory apply` | Prepare the working tree from its declaration, including generated files. |
+| `factory apply` | Prepare the working tree from its declaration, including generated files and stubs. It also works while the code is unfinished: what still stops validation is listed under `still_to_do`. |
 | `factory validate` | Check the declaration, proposed files, generated results, and project validation. |
 | `factory submit [REF]` | Record a committed proposal as an exact revision. |
 | `factory proposals` | List submitted proposals. |

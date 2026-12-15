@@ -141,10 +141,10 @@ class Workflow:
         before = self.repo.canonical_checkout(disk)
         draft = project.read_draft(before)
         start = self.repo.tree(self._base(draft["base"]))
-        result = project.prepare(start, before, draft)
+        result = project.prepare(start, before, draft, strict=False)
         tree = {**result.tree, project.DRAFT: before[project.DRAFT]}
         self._write_worktree(tree, disk, before)
-        return result.changes
+        return result.changes, list(result.pending)
 
     def _write_worktree(self, tree, disk, before):
         desired = {path: disk[path] if path in disk and blob == before.get(path) else blob

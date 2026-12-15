@@ -8,7 +8,7 @@ with the actual files and generated results.
 ## Install
 
 ```sh
-python -m pip install git+https://github.com/RatarovDaniil/repo-factory.git@v0.3.1
+python -m pip install git+https://github.com/RatarovDaniil/repo-factory.git@v0.3.2
 ```
 
 Create a project with `factory new-repo my-project`, or run `factory upgrade` in

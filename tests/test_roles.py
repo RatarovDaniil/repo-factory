@@ -330,3 +330,32 @@ def test_equivalence_files_ride_along_with_any_proposal_and_stay_out_of_the_test
     assert "collect_ignore = ['equivalence']" in plan.tree["conftest.py"][1].decode()
     with pytest.raises(FactoryError, match="changed outside the declaration"):
         proposals.prepare(base, {**candidate, "tools/run.py": _blob("print('x')\n")}, draft)
+
+
+def test_accepting_a_proposal_keeps_its_equivalence_files():
+    base, draft, candidate = _project()
+    harness = {"equivalence/run.py": _blob("print('compare')\n")}
+    approved = proposals.validate(base, proposals.prepare(base, {**candidate, **harness}, draft).tree, draft)
+    accepted = proposals.combine(base, approved)
+    assert accepted.tree["equivalence/run.py"] == harness["equivalence/run.py"]
+    assert accepted.tree == approved.tree
+
+
+def test_apply_generates_files_while_the_code_is_unfinished_and_says_what_is_left():
+    base, draft, candidate = _project()
+    tree = proposals.validate(base, candidate, draft).tree
+    iteration = proposals.catalog(tree)["objects"]["Pool"]["iteration"]
+    change = _draft("more", Pool=(iteration, [
+        {"change_operation": {"name": "all_busy", "note": "Also needs the limit.", "add_input": {"limit": "int"}}},
+        _operation("idle", "bool", running="list(int)"),
+    ]))
+    with pytest.raises(FactoryError, match=r"must take exactly \(running, limit\)"):
+        proposals.prepare(tree, tree, change)
+    plan = proposals.prepare(tree, tree, change, strict=False)
+    assert "objects/pool/operations/idle.py" in plan.tree
+    assert "limit: int" in plan.tree["objects/pool/object.yaml"][1].decode()
+    assert any("must take exactly (running, limit)" in message for message in plan.pending)
+    untouched = _draft("later", Pool=(iteration, [{"change_operation": {"name": "all_busy", "note": "Clearer."}}]))
+    assert proposals.prepare(tree, tree, untouched, strict=False).pending == (
+        "object/Pool: the declared edit does not change item state yet",
+    )

@@ -50,6 +50,8 @@ class Plan:
     changes: list[dict]
     authored: Patch
     _sql: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False)
+    # What still stops validation, when the plan was prepared for a working copy in progress.
+    pending: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -724,7 +726,7 @@ def _different(before: Tree, after: Tree) -> set[str]:
     return {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
 
 
-def _transition(base: Tree, candidate: Tree, draft: Draft) -> Plan:
+def _transition(base: Tree, candidate: Tree, draft: Draft, *, strict: bool = True) -> Plan:
     _check_draft(draft, complete=True)
     _check_tree(candidate)
     target = upgrade(base)
@@ -863,8 +865,9 @@ def _transition(base: Tree, candidate: Tree, draft: Draft) -> Plan:
     existing = _problems(previous, target, rules)
     problems = _problems(data, result, rules)
     failures = sorted(message for keys, message in problems if keys & affected or (keys, message) not in existing)
-    if failures:
+    if failures and strict:
         raise FactoryError("\n".join(failures))
+    pending = list(failures)
 
     authored = {path: value for path, value in handwritten.items() if value != target.get(path)}
     changed = _different(target, result)
@@ -875,7 +878,9 @@ def _transition(base: Tree, candidate: Tree, draft: Draft) -> Plan:
         item = data[section].get(id)
         after = item["iteration"] if item is not None else None
         if after == edit["iteration"] or (after is not None and _digest(after) == _digest(edit["iteration"])):
-            raise FactoryError(f"{key}: the declared edit does not change item state")
+            if strict:
+                raise FactoryError(f"{key}: the declared edit does not change item state")
+            pending.append(f"{key}: the declared edit does not change item state yet")
         paths = owned_edits.get(key, set()).intersection(changed)
         if category == "object":
             paths.update(path for path in changed if path.startswith(_root(id)))
@@ -887,12 +892,16 @@ def _transition(base: Tree, candidate: Tree, draft: Draft) -> Plan:
                 if link is not None and link["kind"] == "uses":
                     paths.update(path for path in changed if path in derived_patch and path.startswith(_root(link["source"])))
         changes.append(dict(key=key, before=edit["iteration"], after=after, files=sorted(paths), intent=edit["intent"]))
-    return Plan(result, deepcopy(draft), changes, authored, sql)
+    return Plan(result, deepcopy(draft), changes, authored, sql, tuple(pending))
 
 
-def prepare(base: Tree, candidate: Tree, draft: Draft) -> Plan:
-    """Compile an editable candidate and generate its declared outputs."""
-    return _transition(base, candidate, draft)
+def prepare(base: Tree, candidate: Tree, draft: Draft, *, strict: bool = True) -> Plan:
+    """Compile an editable candidate and generate its declared outputs.
+
+    With `strict=False` the generated files are produced even while authored code is
+    unfinished; what is still wrong is listed in the plan's `pending`.
+    """
+    return _transition(base, candidate, draft, strict=strict)
 
 
 def validate(base: Tree, candidate: Tree, draft: Draft) -> Plan:
@@ -919,7 +928,7 @@ def combine(target: Tree, approved: Plan, selected: set[str] | None = None) -> P
         draft[section] = {id: edit for id, edit in draft[section].items() if f"{category}/{id}" in selected}
         for id in draft[section]:
             paths.update(reviewed[f"{category}/{id}"]["files"])
-    patch = {path: value for path, value in approved.authored.items() if path in paths}
+    patch = {path: value for path, value in approved.authored.items() if path in paths or path.startswith(FREE)}
     plan = _transition(target, _with_patch(target, patch), draft)
     for row in plan.changes:
         key = row["key"]

@@ -71,7 +71,8 @@ def _run_proposal(args, workflow):
             raise FactoryError("the proposal workflow starts a separate branch")
         return workflow.start(args.name, args.base, args.replace)
     if command == "apply":
-        return {"changes": workflow.prepare()}
+        changes, pending = workflow.prepare()
+        return {"changes": changes, "still_to_do": pending} if pending else {"changes": changes}
     if command == "submit":
         return workflow.submit(args.revision, remote=args.remote)
     if command == "proposals":
