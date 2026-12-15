@@ -4,7 +4,7 @@ This is the procedure for moving existing code into a factory project. It is
 written so that an agent can follow it from start to finish without asking
 anyone. If a step needs a judgement the rules below do not settle, that is a gap
 in these rules: take the option that keeps behaviour identical, record it under
-"Open points" in `equivalence/README.md`, and continue.
+"Open points" in `equivalence/<piece>/README.md`, and continue.
 
 ## The one rule
 
@@ -12,7 +12,7 @@ A port changes where code lives and nothing about what it does. Same inputs,
 same answers, same errors, same calls to other systems in the same order, same
 data on record at each call. Improvements, including obvious bug fixes, are not
 part of a port. Write each one down under "Found in the original" in
-`equivalence/README.md`; it can become an ordinary proposal after the port.
+`equivalence/<piece>/README.md`; it can become an ordinary proposal after the port.
 
 Whether the rule holds is decided by a program, not by reading: the equivalence
 check in `equivalence/`. A port is finished when that check reports no
@@ -25,7 +25,10 @@ the first row that fits.
 
 | The original code | Goes to |
 |---|---|
-| Calls another system: HTTP, a cloud client, a queue, e-mail, a subprocess | an operation of an `outside` object, one object per system |
+| Calls another system: HTTP, a cloud client, a queue, e-mail | an operation of an `outside` object, one object per system |
+| Starts another program | an operation of the `outside` object `Shell` (one operation per program started) |
+| Reads or writes files or folders that are not the service's own records | an operation of the `outside` object `Files` |
+| Listens for connections or runs a server loop | an operation of an `outside` object named after what it serves |
 | Reads or writes the service's own stored records | an operation of a `data` object, one object per kind of record |
 | Decides something from its arguments only | an operation of a `rules` object |
 | Calls several of the above in a fixed order | an operation of a `flow` object |
@@ -34,6 +37,9 @@ the first row that fits.
 | A helper used by several operations of one object | `internal.py` of that object |
 | An exception class of the original | no class of its own outside the object: see Errors below |
 | A class that only carries values between functions | a `json` value, or the `data` object when it is what gets stored |
+| The command-line entry: reading arguments, calling the work, printing, choosing the exit code | a `flow` operation `run` that takes the argument list and returns a `json` value with `exit_code`, `stdout` and `stderr`; the two lines that call it and print are not ported |
+| Parsing of command-line arguments | inside that `flow` operation, with the original's own parser code |
+| Text the original prints | collected and returned by the operation that the printing code went to; nothing in the project prints |
 | Web framework glue, logging setup, process start | not ported; list it under "Not ported" |
 | Code nothing calls, and files the service does not import | not ported; list it under "Not ported" |
 
@@ -94,14 +100,15 @@ Errors:
 
 ## The equivalence check
 
-`equivalence/` holds a program that runs the original and the port on the same
-inputs and compares them. Proposals may change files there freely; the
-project's own tests do not collect them.
+`equivalence/<piece>/` holds a program that runs the original of one ported
+piece and its port on the same inputs and compares them. `<piece>` is the name
+of the original's folder. Proposals may change files there freely; the
+project's own tests do not collect them. A piece touches only its own folder.
 
 | File | Content |
 |---|---|
-| `equivalence/run.py` | Runs everything. Exit code 0: no behaviour difference. 1: a behaviour difference, or `ORIGINAL_SOURCE` is not set. 2: the self-test missed a deliberate break. Reads the original from the folder named by the environment variable `ORIGINAL_SOURCE`. Makes no network call and writes nothing into the project. Starts itself with `PYTHONHASHSEED=0`, so that order which depends on hashing is the same on both sides and in every run. |
-| `equivalence/README.md` | How to run it, what it covers, and the lists named in this document. |
+| `equivalence/<piece>/run.py` | Runs everything. Exit code 0: no behaviour difference. 1: a behaviour difference, or `ORIGINAL_SOURCE` is not set. 2: the self-test missed a deliberate break. Reads the original from the folder named by the environment variable `ORIGINAL_SOURCE`. Makes no network call and writes nothing into the project. Starts itself with `PYTHONHASHSEED=0`, so that order which depends on hashing is the same on both sides and in every run. |
+| `equivalence/<piece>/README.md` | How to run it, what it covers, and the lists named in this document. |
 
 It compares on two levels:
 
@@ -143,7 +150,7 @@ branch it did not reach is listed with the reason.
 ## Order of work
 
 1. Read the original. Write the sorting table for it into
-   `equivalence/README.md`: each function, its row, its new home.
+   `equivalence/<piece>/README.md`: each function, its row, its new home.
 2. Write the equivalence check for the functions that only decide (level 1),
    with the port side still missing.
 3. Port in proposals, in this order: `rules`, `outside`, `data`, `flow`. After
@@ -158,7 +165,7 @@ branch it did not reach is listed with the reason.
 
 Do not work around the factory's rules. Choose the nearest design the rules
 allow that keeps behaviour identical, and add one line under "Factory gaps" in
-`equivalence/README.md`: what was needed, what was done instead. Known cases:
+`equivalence/<piece>/README.md`: what was needed, what was done instead. Known cases:
 
 | Needed | Do instead |
 |---|---|
@@ -170,4 +177,5 @@ allow that keeps behaviour identical, and add one line under "Factory gaps" in
 | A setting whose text must be parsed exactly as the original does | a `string` setting parsed in `internal.py` |
 | A test of one object that needs a record another object would never write | no such test in the project; cover the case with a scenario in `equivalence/` |
 | A test that must change only because another object's operation changed | declare `change_operation` on the operation the test belongs to, with a note that says so |
+| A third-party package the code needs | it must be listed in `factory.toml`, which a proposal cannot change: stop porting this piece and report it as blocked |
 | A stored value that must keep `true` apart from `1` | an integer field; list the case as bookkeeping if nothing reads it, otherwise as an open point |
